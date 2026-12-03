@@ -663,6 +663,54 @@ async fn memories_startup_phase2_prunes_old_extension_resources_without_stage1_i
     Ok(())
 }
 
+/// WitLex (YE): while the app's pause file exists nothing is sent; once it is gone the same work goes.
+#[tokio::test]
+async fn memories_startup_sends_nothing_while_the_pause_file_exists() -> anyhow::Result<()> {
+    let server = start_mock_server().await;
+    let home = Arc::new(TempDir::new()?);
+    let db = init_state_db(&home).await?;
+    db.memories()
+        .enqueue_global_consolidation(/*input_watermark*/ 1)
+        .await?;
+    let resources = home.path().join("memories/extensions/computer-history/resources");
+    tokio::fs::create_dir_all(&resources).await?;
+    tokio::fs::write(resources.join("summary-6h.md"), "a roll-up").await?;
+    seed_required_memory_artifacts(&home.path().join("memories")).await?;
+    let pause = home.path().join("memories-paused");
+    tokio::fs::write(&pause, "").await?;
+
+    let phase2 = mount_sse_once(
+        &server,
+        sse(vec![
+            ev_response_created("resp-phase2-paused"),
+            ev_assistant_message("msg-phase2-paused", "phase2 complete"),
+            ev_completed("resp-phase2-paused"),
+        ]),
+    )
+    .await;
+
+    let test = memory_test_codex(
+        home.clone(),
+        MemoriesConfig {
+            pause_file: Some(pause.clone()),
+            ..startup_test_memories_config()
+        },
+    )
+    .build(&server)
+    .await?;
+    trigger_memories_startup(&test).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(phase2.requests().is_empty(), "a paused pipeline sent a request");
+
+    tokio::fs::remove_file(&pause).await?;
+    trigger_memories_startup(&test).await;
+    let request = wait_for_single_request(&phase2).await;
+    assert!(phase2_prompt_text(&request).contains("phase2_workspace_diff.md"));
+
+    shutdown_test_codex(&test).await?;
+    Ok(())
+}
+
 #[tokio::test]
 async fn memories_startup_phase1_uses_live_thread_service_tier_and_detached_metadata()
 -> anyhow::Result<()> {

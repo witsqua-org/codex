@@ -84,6 +84,18 @@ pub fn start_memories_startup_task(
             // done before the quota check.
             phase1::prune(context.as_ref(), &config).await;
 
+            // WitLex (YE): the app's gate (signed out, over the usage limit) pauses every background model request;
+            // the engine's own rate-limit guard below only asks ChatGPT's service.
+            if config
+                .memories
+                .pause_file
+                .as_ref()
+                .is_some_and(|path| path.exists())
+            {
+                context.counter(MEMORY_STARTUP, /*inc*/ 1, &[("status", "skipped_paused")]);
+                return;
+            }
+
             if !guard::rate_limits_ok(&auth, &config).await {
                 context.counter(
                     MEMORY_STARTUP,

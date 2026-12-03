@@ -357,6 +357,10 @@ consolidation_service_tier = "fast"
             extract_model: Some("gpt-5-mini".to_string()),
             consolidation_model: Some("gpt-5.2".to_string()),
             consolidation_service_tier: Some("fast".to_string()),
+            consolidation_cooldown_hours: None,
+            consolidation_reasoning_effort: None,
+            consolidation_max_requests: None,
+            pause_file: None,
         }),
         memories_cfg.memories
     );
@@ -386,6 +390,7 @@ consolidation_service_tier = "fast"
             extract_model: Some("gpt-5-mini".to_string()),
             consolidation_model: Some("gpt-5.2".to_string()),
             consolidation_service_tier: "priority".to_string(),
+            ..MemoriesConfig::default()
         }
     );
 

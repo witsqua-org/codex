@@ -1097,9 +1097,25 @@ WHERE kind = ? AND job_key = ?
         worker_id: ThreadId,
         lease_seconds: i64,
     ) -> anyhow::Result<Phase2JobClaimOutcome> {
+        self.try_claim_global_phase2_job_with_cooldown(
+            worker_id,
+            lease_seconds,
+            PHASE2_SUCCESS_COOLDOWN_SECONDS,
+        )
+        .await
+    }
+
+    /// WitLex (YE): [`Self::try_claim_global_phase2_job`] with the success cooldown given by the
+    /// caller (`memories.consolidation_cooldown_hours`) instead of the built-in six hours.
+    pub async fn try_claim_global_phase2_job_with_cooldown(
+        &self,
+        worker_id: ThreadId,
+        lease_seconds: i64,
+        cooldown_seconds: i64,
+    ) -> anyhow::Result<Phase2JobClaimOutcome> {
         let now = Utc::now().timestamp();
         let lease_until = now.saturating_add(lease_seconds.max(0));
-        let cooldown_cutoff = now.saturating_sub(PHASE2_SUCCESS_COOLDOWN_SECONDS);
+        let cooldown_cutoff = now.saturating_sub(cooldown_seconds.max(0));
         let ownership_token = Uuid::new_v4().to_string();
         let worker_id = worker_id.to_string();
 
@@ -1675,6 +1691,17 @@ impl StateRuntime {
     ) -> anyhow::Result<Phase2JobClaimOutcome> {
         self.memories
             .try_claim_global_phase2_job(worker_id, lease_seconds)
+            .await
+    }
+
+    pub async fn try_claim_global_phase2_job_with_cooldown(
+        &self,
+        worker_id: ThreadId,
+        lease_seconds: i64,
+        cooldown_seconds: i64,
+    ) -> anyhow::Result<Phase2JobClaimOutcome> {
+        self.memories
+            .try_claim_global_phase2_job_with_cooldown(worker_id, lease_seconds, cooldown_seconds)
             .await
     }
 
@@ -3103,6 +3130,67 @@ WHERE kind = ? AND job_key = ?
                 .expect("input_watermark"),
             101
         );
+
+        let _ = tokio::fs::remove_dir_all(codex_home).await;
+    }
+
+    /// WitLex (YE): a longer cooldown (24 h) still holds after the engine's own six hours; a shorter one has passed.
+    #[tokio::test]
+    async fn phase2_global_lock_respects_a_configured_cooldown() {
+        let codex_home = unique_temp_dir();
+        let runtime = StateRuntime::init(
+            crate::SqliteConfig::new_for_testing(codex_home.as_path().abs()),
+            "test-provider".to_string(),
+        )
+        .await
+        .expect("initialize runtime");
+        let owner = ThreadId::from_string(&Uuid::new_v4().to_string()).expect("owner id");
+        let day = 24 * 60 * 60;
+
+        let claim = runtime
+            .try_claim_global_phase2_job_with_cooldown(owner, /*lease_seconds*/ 3600, day)
+            .await
+            .expect("claim phase2");
+        let Phase2JobClaimOutcome::Claimed {
+            ownership_token,
+            input_watermark,
+        } = claim
+        else {
+            panic!("unexpected phase2 claim outcome: {claim:?}");
+        };
+        assert!(
+            runtime
+                .mark_global_phase2_job_succeeded(ownership_token.as_str(), input_watermark, &[])
+                .await
+                .expect("mark phase2 succeeded")
+        );
+
+        // Seven hours later: past the engine's own six, within WitLex's 24.
+        sqlx::query("UPDATE jobs SET finished_at = ? WHERE kind = ? AND job_key = ?")
+            .bind(Utc::now().timestamp() - 7 * 60 * 60)
+            .bind(JOB_KIND_MEMORY_CONSOLIDATE_GLOBAL)
+            .bind(MEMORY_CONSOLIDATION_JOB_KEY)
+            .execute(memory_pool(&runtime))
+            .await
+            .expect("age phase2 success by seven hours");
+        assert_eq!(
+            runtime
+                .try_claim_global_phase2_job_with_cooldown(owner, /*lease_seconds*/ 3600, day)
+                .await
+                .expect("claim within the day"),
+            Phase2JobClaimOutcome::SkippedCooldown
+        );
+        assert!(matches!(
+            runtime
+                .try_claim_global_phase2_job_with_cooldown(
+                    owner,
+                    /*lease_seconds*/ 3600,
+                    PHASE2_SUCCESS_COOLDOWN_SECONDS
+                )
+                .await
+                .expect("claim after six hours"),
+            Phase2JobClaimOutcome::Claimed { .. }
+        ));
 
         let _ = tokio::fs::remove_dir_all(codex_home).await;
     }

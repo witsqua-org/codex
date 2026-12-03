@@ -45,6 +45,35 @@ struct Counters {
     input: i64,
 }
 
+/// WitLex (YE): the consolidation agent's request cap and the wait before the next try once it is reached.
+#[derive(Debug, Clone, Copy)]
+struct RequestCap {
+    max_requests: Option<usize>,
+    retry_delay_seconds: i64,
+}
+
+/// WitLex (YE): the agent's model requests, counted from the token usage its thread reports after each one (a
+/// change of the running total is one request).
+#[derive(Debug, Default)]
+pub(crate) struct RequestCounter {
+    last_total: Option<TokenUsage>,
+    pub(crate) requests: usize,
+    pub(crate) capped: bool,
+}
+
+impl RequestCounter {
+    pub(crate) fn observe(&mut self, total: Option<&TokenUsage>) -> usize {
+        if let Some(total) = total
+            && total.total_tokens > 0
+            && self.last_total.as_ref() != Some(total)
+        {
+            self.requests += 1;
+            self.last_total = Some(total.clone());
+        }
+        self.requests
+    }
+}
+
 /// Runs memory phase 2 (aka consolidation) in strict order. The method represents the linear
 /// flow of the consolidation phase.
 pub async fn run(
@@ -79,7 +108,12 @@ pub async fn run(
     };
 
     // 1. Claim the global Phase 2 lock before touching the memory workspace.
-    let claim = match job::claim(context.as_ref(), &db).await {
+    // WitLex (YE): the success cooldown is `memories.consolidation_cooldown_hours` (6 h = the engine's own).
+    let cooldown_seconds = config
+        .memories
+        .consolidation_cooldown_hours
+        .saturating_mul(3_600);
+    let claim = match job::claim(context.as_ref(), &db, cooldown_seconds).await {
         Ok(claim) => claim,
         Err(e) => {
             context.counter(MEMORY_PHASE_TWO_JOBS, /*inc*/ 1, &[("status", e)]);
@@ -198,6 +232,10 @@ pub async fn run(
         agent,
         workspace_lock,
         phase_two_e2e_timer,
+        RequestCap {
+            max_requests: config.memories.consolidation_max_requests,
+            retry_delay_seconds: cooldown_seconds,
+        },
     );
 
     // 10. Emit dispatch metrics.
@@ -230,9 +268,14 @@ mod job {
     pub(super) async fn claim(
         context: &MemoryStartupContext,
         db: &MemoryStore,
+        cooldown_seconds: i64,
     ) -> Result<Claim, &'static str> {
         let claim = db
-            .try_claim_global_phase2_job(context.thread_id(), crate::stage_two::JOB_LEASE_SECONDS)
+            .try_claim_global_phase2_job_with_cooldown(
+                context.thread_id(),
+                crate::stage_two::JOB_LEASE_SECONDS,
+                cooldown_seconds,
+            )
             .await
             .map_err(|e| {
                 tracing::error!("failed to claim job: {e}");
@@ -268,22 +311,32 @@ mod job {
         claim: &Claim,
         reason: &'static str,
     ) {
+        failed_with_retry(
+            context,
+            db,
+            claim,
+            reason,
+            crate::stage_two::JOB_RETRY_DELAY_SECONDS,
+        )
+        .await;
+    }
+
+    /// WitLex (YE): a failure tried again after `retry_delay_seconds` (a capped run: after the cooldown).
+    pub(super) async fn failed_with_retry(
+        context: &MemoryStartupContext,
+        db: &MemoryStore,
+        claim: &Claim,
+        reason: &'static str,
+        retry_delay_seconds: i64,
+    ) {
         context.counter(MEMORY_PHASE_TWO_JOBS, /*inc*/ 1, &[("status", reason)]);
         if matches!(
-            db.mark_global_phase2_job_failed(
-                &claim.token,
-                reason,
-                crate::stage_two::JOB_RETRY_DELAY_SECONDS,
-            )
-            .await,
+            db.mark_global_phase2_job_failed(&claim.token, reason, retry_delay_seconds)
+                .await,
             Ok(false)
         ) {
             let _ = db
-                .mark_global_phase2_job_failed_if_unowned(
-                    &claim.token,
-                    reason,
-                    crate::stage_two::JOB_RETRY_DELAY_SECONDS,
-                )
+                .mark_global_phase2_job_failed_if_unowned(&claim.token, reason, retry_delay_seconds)
                 .await;
         }
     }
@@ -368,7 +421,14 @@ mod agent {
                 .clone()
                 .unwrap_or_else(|| provider.memory_consolidation_preferred_model().to_string()),
         );
-        agent_config.model_reasoning_effort = Some(crate::stage_two::REASONING_EFFORT);
+        // WitLex (YE): `memories.consolidation_reasoning_effort` (the engine's own: medium).
+        agent_config.model_reasoning_effort = Some(
+            config
+                .memories
+                .consolidation_reasoning_effort
+                .clone()
+                .unwrap_or(crate::stage_two::REASONING_EFFORT),
+        );
         agent_config.service_tier = Some(config.memories.consolidation_service_tier.clone());
 
         Some(agent_config)
@@ -394,6 +454,7 @@ mod agent {
         agent: SpawnedConsolidationAgent,
         workspace_lock: Arc<MemoryWorkspaceLock>,
         phase_two_e2e_timer: Option<codex_otel::Timer>,
+        cap: RequestCap,
     ) {
         tokio::spawn(async move {
             let _workspace_lock = workspace_lock;
@@ -403,8 +464,14 @@ mod agent {
             let SpawnedConsolidationAgent { thread_id, thread } = agent;
 
             // Loop the agent until we have the final status.
-            let final_status =
-                loop_agent(db.clone(), claim.token.clone(), thread_id, &thread).await;
+            let (final_status, capped) = loop_agent(
+                db.clone(),
+                claim.token.clone(),
+                thread_id,
+                &thread,
+                cap.max_requests,
+            )
+            .await;
 
             let agent_completed = matches!(final_status, AgentStatus::Completed(_));
             if agent_completed
@@ -423,6 +490,22 @@ mod agent {
                 warn!("failed to auto-close global memory consolidation agent {thread_id}: {err}");
                 // Keep the existing lease until it expires so another worker cannot race a
                 // consolidation agent whose shutdown has not completed.
+                return;
+            }
+
+            // WitLex (YE): stopped at the request cap — the baseline stays, the next try waits the cooldown.
+            if capped {
+                if let Err(err) = remove_memory_symlinks(&memory_root).await {
+                    tracing::error!("failed removing memory workspace symbolic links: {err}");
+                }
+                job::failed_with_retry(
+                    context.as_ref(),
+                    &db,
+                    &claim,
+                    "failed_capped",
+                    cap.retry_delay_seconds,
+                )
+                .await;
                 return;
             }
 
@@ -497,16 +580,39 @@ mod agent {
         });
     }
 
+    /// The agent's final status, and whether it was stopped at the request cap.
     async fn loop_agent(
         db: MemoryStore,
         token: String,
         thread_id: ThreadId,
         thread: &codex_core::CodexThread,
+        max_requests: Option<usize>,
+    ) -> (AgentStatus, bool) {
+        let mut requests = RequestCounter::default();
+        let status =
+            loop_agent_inner(db, token, thread_id, thread, max_requests, &mut requests).await;
+        (status, requests.capped)
+    }
+
+    async fn loop_agent_inner(
+        db: MemoryStore,
+        token: String,
+        thread_id: ThreadId,
+        thread: &codex_core::CodexThread,
+        max_requests: Option<usize>,
+        requests: &mut RequestCounter,
     ) -> AgentStatus {
         let mut heartbeat_interval =
             tokio::time::interval(Duration::from_secs(crate::stage_two::JOB_HEARTBEAT_SECONDS));
         heartbeat_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        let mut status_poll_interval = tokio::time::interval(Duration::from_secs(1));
+        // WitLex (YE): with a request cap the status is read four times a second (the cap is checked there);
+        // without one, the engine's own once a second.
+        let status_poll = if max_requests.is_some() {
+            Duration::from_millis(250)
+        } else {
+            Duration::from_secs(1)
+        };
+        let mut status_poll_interval = tokio::time::interval(status_poll);
         status_poll_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let session_termination = thread.wait_until_terminated();
         tokio::pin!(session_termination);
@@ -531,6 +637,21 @@ mod agent {
                     ));
                 }
                 _ = status_poll_interval.tick() => {
+                    // WitLex (YE): each model request reports the thread's token usage; at the cap the agent
+                    // is stopped (its turn interrupted, then the session shut down by the caller).
+                    if let Some(max) = max_requests {
+                        let usage = thread.token_usage_info().await.map(|info| info.total_token_usage);
+                        if requests.observe(usage.as_ref()) >= max && !requests.capped {
+                            requests.capped = true;
+                            tracing::warn!(
+                                "memory consolidation agent {thread_id} reached its request cap ({max}); stopping it"
+                            );
+                            let _ = thread.submit(codex_protocol::protocol::Op::Interrupt).await;
+                            break AgentStatus::Errored(format!(
+                                "memory consolidation stopped at its request cap ({max})"
+                            ));
+                        }
+                    }
                 }
                 _ = heartbeat_interval.tick() => {
                     match db
@@ -561,6 +682,33 @@ mod agent {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod request_counter_tests {
+    use super::RequestCounter;
+    use codex_protocol::protocol::TokenUsage;
+
+    fn total(n: i64) -> TokenUsage {
+        TokenUsage {
+            input_tokens: n,
+            total_tokens: n,
+            ..TokenUsage::default()
+        }
+    }
+
+    /// WitLex (YE): a request is a change of the running total; repeats and empty reports count nothing.
+    #[test]
+    fn counts_each_change_of_the_running_total_once() {
+        let mut counter = RequestCounter::default();
+        assert_eq!(counter.observe(None), 0);
+        assert_eq!(counter.observe(Some(&TokenUsage::default())), 0);
+        assert_eq!(counter.observe(Some(&total(100))), 1);
+        assert_eq!(counter.observe(Some(&total(100))), 1);
+        assert_eq!(counter.observe(Some(&total(250))), 2);
+        assert_eq!(counter.observe(None), 2);
+        assert_eq!(counter.observe(Some(&total(400))), 3);
     }
 }
 

@@ -27,11 +27,13 @@ use codex_protocol::config_types::SERVICE_TIER_DEFAULT_REQUEST_VALUE;
 pub use codex_protocol::config_types::ServiceTier;
 use codex_protocol::config_types::ToolExposureSurface;
 pub use codex_protocol::config_types::WebSearchMode;
+use codex_protocol::openai_models::ReasoningEffort;
 use codex_utils_absolute_path::AbsolutePathBuf;
 use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::fmt;
 use std::num::NonZeroU64;
+use std::path::PathBuf;
 
 use codex_utils_redacted_string::RedactedString;
 use schemars::JsonSchema;
@@ -61,6 +63,8 @@ pub const DEFAULT_MEMORIES_MAX_ROLLOUTS_PER_STARTUP: usize = 2;
 pub const DEFAULT_MEMORIES_MAX_ROLLOUT_AGE_DAYS: i64 = 10;
 pub const DEFAULT_MEMORIES_MIN_ROLLOUT_IDLE_HOURS: i64 = 6;
 pub const DEFAULT_MEMORIES_MIN_RATE_LIMIT_REMAINING_PERCENT: i64 = 25;
+/// WitLex: the engine's own phase-2 success cooldown.
+pub const DEFAULT_MEMORIES_CONSOLIDATION_COOLDOWN_HOURS: i64 = 6;
 pub const DEFAULT_MEMORIES_MAX_RAW_MEMORIES_FOR_CONSOLIDATION: usize = 256;
 pub const DEFAULT_MEMORIES_MAX_UNUSED_DAYS: i64 = 30;
 const MIN_MEMORIES_MAX_RAW_MEMORIES_FOR_CONSOLIDATION: usize = 1;
@@ -372,6 +376,17 @@ pub struct MemoriesToml {
     pub consolidation_model: Option<String>,
     /// Service tier for memory consolidation. Defaults to Standard (`"default"`).
     pub consolidation_service_tier: Option<String>,
+    /// WitLex: hours after a successful consolidation before the next one may start. Defaults to 6.
+    #[schemars(range(min = 1, max = 720))]
+    pub consolidation_cooldown_hours: Option<i64>,
+    /// WitLex: reasoning effort of the consolidation agent. Defaults to medium.
+    pub consolidation_reasoning_effort: Option<ReasoningEffort>,
+    /// WitLex: the most model requests one consolidation may make; at the cap it is stopped and tried again after the
+    /// cooldown. Unset: no cap.
+    #[schemars(range(min = 1, max = 1000))]
+    pub consolidation_max_requests: Option<usize>,
+    /// WitLex: while this file exists, the memory pipeline (extraction and consolidation) does not start.
+    pub pause_file: Option<PathBuf>,
 }
 
 /// Effective memories settings after defaults are applied.
@@ -392,6 +407,10 @@ pub struct MemoriesConfig {
     pub extract_model: Option<String>,
     pub consolidation_model: Option<String>,
     pub consolidation_service_tier: String,
+    pub consolidation_cooldown_hours: i64,
+    pub consolidation_reasoning_effort: Option<ReasoningEffort>,
+    pub consolidation_max_requests: Option<usize>,
+    pub pause_file: Option<PathBuf>,
 }
 
 impl Default for MemoriesConfig {
@@ -412,6 +431,10 @@ impl Default for MemoriesConfig {
             extract_model: None,
             consolidation_model: None,
             consolidation_service_tier: SERVICE_TIER_DEFAULT_REQUEST_VALUE.to_string(),
+            consolidation_cooldown_hours: DEFAULT_MEMORIES_CONSOLIDATION_COOLDOWN_HOURS,
+            consolidation_reasoning_effort: None,
+            consolidation_max_requests: None,
+            pause_file: None,
         }
     }
 }
@@ -467,6 +490,13 @@ impl From<MemoriesToml> for MemoriesConfig {
                         .map_or(tier, |tier| tier.request_value().to_string())
                 })
                 .unwrap_or(defaults.consolidation_service_tier),
+            consolidation_cooldown_hours: toml
+                .consolidation_cooldown_hours
+                .unwrap_or(defaults.consolidation_cooldown_hours)
+                .clamp(1, 720),
+            consolidation_reasoning_effort: toml.consolidation_reasoning_effort,
+            consolidation_max_requests: toml.consolidation_max_requests.map(|n| n.clamp(1, 1000)),
+            pause_file: toml.pause_file,
         }
     }
 }

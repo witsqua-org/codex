@@ -3179,9 +3179,31 @@
       "additionalProperties": false,
       "description": "Memories settings loaded from config.toml.",
       "properties": {
+        "consolidation_cooldown_hours": {
+          "description": "WitLex: hours after a successful consolidation before the next one may start. Defaults to 6.",
+          "format": "int64",
+          "maximum": 720.0,
+          "minimum": 1.0,
+          "type": "integer"
+        },
+        "consolidation_max_requests": {
+          "description": "WitLex: the most model requests one consolidation may make; at the cap it is stopped and tried again after the cooldown. Unset: no cap.",
+          "format": "uint",
+          "maximum": 1000.0,
+          "minimum": 1.0,
+          "type": "integer"
+        },
         "consolidation_model": {
           "description": "Model used for memory consolidation.",
           "type": "string"
+        },
+        "consolidation_reasoning_effort": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/ReasoningEffort"
+            }
+          ],
+          "description": "WitLex: reasoning effort of the consolidation agent. Defaults to medium."
         },
         "consolidation_service_tier": {
           "description": "Service tier for memory consolidation. Defaults to Standard (`\"default\"`).",
@@ -3242,6 +3264,10 @@
           "description": "Minimum idle time between last thread activity and memory creation (hours). > 12h recommended.",
           "format": "int64",
           "type": "integer"
+        },
+        "pause_file": {
+          "description": "WitLex: while this file exists, the memory pipeline (extraction and consolidation) does not start.",
+          "type": "string"
         },
         "use_memories": {
           "description": "When `false`, skip injecting memory usage instructions into developer prompts.",
