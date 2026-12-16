@@ -3,6 +3,7 @@ use super::sampling_interrupt::SamplingInterrupt;
 use super::submission::SubmissionOp;
 use crate::McpRefreshReason;
 use crate::WithTurnExtensionData;
+use crate::agent_communication::AgentCommunicationKind;
 use crate::realtime_conversation::handle_audio as handle_realtime_conversation_audio;
 use crate::realtime_conversation::handle_close as handle_realtime_conversation_close;
 use crate::realtime_conversation::handle_speech as handle_realtime_conversation_speech;
@@ -24,6 +25,7 @@ use crate::context::ContextualUserFragment;
 use crate::context::GuardianApprovedAction;
 use crate::review_prompts::resolve_review_request;
 use crate::session::spawn_review_thread;
+use crate::state::PendingApproval;
 use crate::tasks::CompactTask;
 use crate::tasks::UserShellCommandMode;
 use crate::tasks::UserShellCommandTask;
@@ -46,8 +48,6 @@ use codex_protocol::protocol::ReviewRequest;
 use codex_protocol::protocol::ThreadMemoryMode;
 use codex_protocol::protocol::TurnAbortReason;
 use codex_protocol::protocol::WarningEvent;
-use codex_protocol::request_permissions::RequestPermissionsResponse;
-use codex_protocol::request_user_input::RequestUserInputResponse;
 use codex_thread_store::PersistContext;
 
 use crate::context_manager::is_instruction_turn_boundary;
@@ -57,8 +57,10 @@ use codex_protocol::protocol::AgentStatus;
 use codex_rmcp_client::ElicitationAction;
 use codex_rmcp_client::ElicitationResponse;
 use futures::StreamExt;
+use futures::future::BoxFuture;
 use futures::stream::Peekable;
 use serde_json::Value;
+use std::collections::VecDeque;
 use std::pin::Pin;
 use std::sync::Arc;
 use tracing::debug;
@@ -66,6 +68,97 @@ use tracing::info;
 use tracing::warn;
 
 type SubmissionQueue<'a> = Pin<&'a mut Peekable<Receiver<Box<Submission>>>>;
+
+/// Only the front write is polled. It stays here if another decline or Stop
+/// arrives while we are waiting for it to reach history.
+#[derive(Default)]
+struct PendingDeclines {
+    writes: VecDeque<BoxFuture<'static, ()>>,
+}
+
+impl PendingDeclines {
+    fn push(
+        &mut self,
+        mut pending: PendingApproval,
+        decision: ReviewDecision,
+        span: tracing::Span,
+    ) {
+        let publish = async move {
+            pending.resolve_command(&decision).await;
+            pending.reply(decision);
+        };
+        self.writes.push_back(Box::pin(publish.instrument(span)));
+    }
+
+    async fn publish(&mut self) {
+        while let Some(write) = self.writes.front_mut() {
+            write.await;
+            self.writes.pop_front();
+        }
+    }
+
+    #[expect(
+        clippy::await_holding_invalid_type,
+        reason = "claim consecutive declines only while the same turn owns the approval registry"
+    )]
+    async fn publish_with_interrupt(
+        mut self,
+        session: &Arc<Session>,
+        active_turn_id: &str,
+        mut submissions: SubmissionQueue<'_>,
+    ) {
+        loop {
+            // Desktop declines every open prompt before sending Stop. Only claim
+            // consecutive declines for this serving turn. Leave other work queued.
+            let next = tokio::select! {
+                biased;
+                () = self.publish() => return,
+                () = session.services.local_agent_runtime.shutdown.cancelled() => break,
+                sub = submissions.as_mut().peek() => sub,
+            };
+            let Some(sub) = next else { break };
+            match sub.op.as_protocol() {
+                Some(Op::ExecApproval {
+                    id,
+                    turn_id,
+                    decision: decision @ ReviewDecision::Denied { .. },
+                }) => {
+                    let active = session.active_turn.lock().await;
+                    let Some(turn) = active.as_ref().filter(|turn| {
+                        turn.task
+                            .as_ref()
+                            .is_some_and(|task| task.turn_context.sub_id == active_turn_id)
+                    }) else {
+                        break;
+                    };
+                    if let Some(pending) = turn.take_pending_approval(id, turn_id.as_deref()).await
+                    {
+                        self.push(pending, decision.clone(), submission_dispatch_span(sub));
+                    }
+                    drop(active);
+                    submissions.next().await;
+                }
+                Some(Op::Interrupt) => {
+                    if session
+                        .abort_turn_if_active_with_publication(
+                            active_turn_id,
+                            TurnAbortReason::Interrupted,
+                            /*error*/ None,
+                            self.publish(),
+                        )
+                        .instrument(submission_dispatch_span(sub))
+                        .await
+                    {
+                        submissions.next().await;
+                    }
+                    return;
+                }
+                _ => break,
+            }
+        }
+        self.publish().await
+    }
+}
 
 pub async fn interrupt(sess: &Arc<Session>) {
     sess.interrupt_task(sess.active_turn.lock().await).await;
@@ -203,39 +296,13 @@ impl Session {
         let decision = pending.validate(decision);
         if matches!(decision, ReviewDecision::Denied { .. })
             && let Some(active_turn_id) = active_turn_id.as_ref()
-            && let Some(mut submissions) = submissions
+            && let Some(submissions) = submissions
         {
-            let publish = async move {
-                pending.resolve_command(&decision).await;
-                pending.reply(decision);
-            };
-            tokio::pin!(publish);
-            // Only the next Stop can interrupt this publication. Keep all other
-            // submissions queued, including a Stop if its serving turn has finished.
-            let next = tokio::select! {
-                biased;
-                () = &mut publish => return,
-                () = self.services.local_agent_runtime.shutdown.cancelled() => None,
-                sub = submissions.as_mut().peek() => sub,
-            };
-            let Some(stop) = next.filter(|sub| matches!(sub.op.as_protocol(), Some(Op::Interrupt)))
-            else {
-                return publish.await;
-            };
-            let span = submission_dispatch_span(stop);
-            if self
-                .abort_turn_if_active_with_publication(
-                    active_turn_id,
-                    TurnAbortReason::Interrupted,
-                    /*error*/ None,
-                    publish,
-                )
-                .instrument(span)
-                .await
-            {
-                submissions.next().await;
-            }
-            return;
+            let mut declines = PendingDeclines::default();
+            declines.push(pending, decision, tracing::Span::current());
+            return declines
+                .publish_with_interrupt(self, active_turn_id, submissions)
+                .await;
         }
         if decision == ReviewDecision::Abort {
             let turn_id = if pending.kind == ExecApprovalKind::HumanCommand {
@@ -288,23 +355,6 @@ async fn cancel_patch_approval(sess: &Arc<Session>, id: &str, expected_turn_id: 
     pending.reply(ReviewDecision::Abort);
 }
 
-pub async fn request_user_input_response(
-    sess: &Arc<Session>,
-    id: String,
-    response: RequestUserInputResponse,
-) {
-    sess.notify_user_input_response(&id, response).await;
-}
-
-pub async fn request_permissions_response(
-    sess: &Arc<Session>,
-    id: String,
-    response: RequestPermissionsResponse,
-) {
-    sess.notify_request_permissions_response(&id, response)
-        .await;
-}
-
 pub async fn dynamic_tool_response(
     sess: &Arc<Session>,
     id: String,
@@ -321,6 +371,9 @@ pub fn refresh_mcp_servers(sess: &Session) {
 pub async fn reload_user_config(sess: &Arc<Session>) {
     Box::pin(sess.reload_user_config_layer()).await;
 }
+
+/// Marks the turn created by `Op::Compact`. Inline compaction stays on the original turn.
+pub(super) struct StandaloneCompaction;
 
 pub async fn compact(sess: &Arc<Session>, sub_id: String) {
     let local_reset = sess.enabled(Feature::TokenBudget);
@@ -373,6 +426,7 @@ pub async fn compact(sess: &Arc<Session>, sub_id: String) {
         turn_context
     };
 
+    turn_context.extension_data.insert(StandaloneCompaction);
     sess.spawn_task(turn_context, Vec::new(), CompactTask).await;
 }
 
@@ -410,7 +464,7 @@ pub async fn set_thread_memory_mode(sess: &Arc<Session>, sub_id: String, mode: T
 }
 
 pub(super) async fn shutdown_session_runtime(sess: &Arc<Session>) {
-    sess.command_approval_publications.close();
+    sess.approval_publications.close();
     if let Some(reporting) = &sess.outcome_reporting {
         reporting.handoffs.close();
     }
@@ -444,14 +498,24 @@ pub(super) async fn shutdown_session_runtime(sess: &Arc<Session>) {
         sess.record_annotated_conversation_items(&context, context.model_info(), injected)
             .await;
     }
-    if runtime.suspension_root().is_some() {
+    // A draining host can reject an idle root's wake and then shut down normally.
+    // Evicted workers must keep their mailbox for reload.
+    if runtime.suspension_root().is_some()
+        || sess
+            .input_queue
+            .has_mailbox_items_matching(|mail| {
+                mail.recipient.is_root()
+                    && mail.kind() == Some(AgentCommunicationKind::ParentMessage)
+            })
+            .await
+    {
         let pending: Vec<_> = sess
             .input_queue
             .drain_mailbox()
             .await
             .into_iter()
             .map(|mail| mail.communication)
-            .filter(crate::PendingAgentMessage::is_terminal_result)
+            .filter(crate::PendingAgentMessage::awaits_result_write)
             .collect();
         if !pending.is_empty() && sess.live_thread().is_some() {
             let turn_id = {
@@ -496,9 +560,12 @@ pub(super) async fn shutdown_session_runtime(sess: &Arc<Session>) {
     sess.hooks().shutdown().await;
     sess.async_hook_results.close();
     while sess.async_hook_results.try_recv().is_ok() {}
+    // Prevent interrupted starts from registering after the last terminal drain.
+    let writes = &sess.services.unified_exec_manager.startup_publications;
+    writes.close();
     sess.services
         .unified_exec_manager
-        .terminate_all_processes()
+        .terminate_all_processes(/*graceful*/ false)
         .await;
     if let Err(err) = sess.services.code_mode_service.shutdown().await {
         sess.services.local_agent_runtime.record_shutdown_failure(
@@ -520,11 +587,9 @@ pub(super) async fn shutdown_session_runtime(sess: &Arc<Session>) {
     sess.services.mcp_runtime.shutdown().await;
 
     sess.drain_code_mode_messages().await;
-    // Cancelled prompts can still be appending their terminal items.
-    sess.command_approval_publications.wait().await;
+    // Interrupted turns can still be recording approval results or saving approved settings.
+    sess.approval_publications.wait().await;
 
-    let writes = &sess.services.unified_exec_manager.startup_publications;
-    writes.close();
     writes.wait().await;
 
     crate::hook_runtime::run_session_end_hooks(sess).await;
@@ -750,6 +815,7 @@ pub(super) async fn submission_loop(
         let dispatch_span = submission_dispatch_span(&sub);
         let should_exit = async {
             let op = match sub.op {
+                SubmissionOp::Answer(reply) => {reply.dispatch(&sess).await;return false;}
                 SubmissionOp::TurnInput {
                     request,
                     mode,
@@ -759,8 +825,25 @@ pub(super) async fn submission_loop(
                         request: *request,
                         turn_extension_init: sub.turn_extension_init,
                     };
-                    let result = turn_input::handle(&sess, request, mode, sub.id.clone()).await;
+                    // Keep the link on the dispatch even when trace-level input spans are enabled.
+                    let result = turn_input::admit(
+                        &sess,
+                        &dispatch_span,
+                        request,
+                        mode,
+                        sub.id.clone(),
+                        /*realtime_admission*/ None,
+                    )
+                    .await;
                     let _ = reply.send(result);
+                    return false;
+                }
+                SubmissionOp::AttachEnvironment(request) => {
+                    request.apply(&sess, sub.id).await;
+                    return false;
+                }
+                SubmissionOp::StopWorker(reply) => {
+                    SamplingInterrupt::request(&sess, Some(reply)).await;
                     return false;
                 }
                 SubmissionOp::Protocol(op) => *op,
@@ -771,7 +854,7 @@ pub(super) async fn submission_loop(
                     false
                 }
                 Op::InterruptAgent => {
-                    SamplingInterrupt::request(&sess).await;
+                    SamplingInterrupt::request(&sess, /*slot_reply*/ None).await;
                     false
                 }
                 Op::InterruptIfNoPendingInput { turn_id, reply } => {
@@ -988,14 +1071,6 @@ pub(super) async fn submission_loop(
                     sess.notify_approval(&id, decision).await;
                     false
                 }
-                Op::UserInputAnswer { id, response } => {
-                    request_user_input_response(&sess, id, response).await;
-                    false
-                }
-                Op::RequestPermissionsResponse { id, response } => {
-                    request_permissions_response(&sess, id, response).await;
-                    false
-                }
                 Op::DynamicToolResponse { id, response } => {
                     dynamic_tool_response(&sess, id, DynamicToolCallResult::ContentItems(response)).await;
                     false
@@ -1050,7 +1125,7 @@ pub(super) async fn submission_loop(
                 _ => false, // Ignore unknown ops; enum is non_exhaustive to allow extensions.
             }
         }
-        .instrument(dispatch_span)
+        .instrument(dispatch_span.clone())
         .await;
         drop(sub.residency_guard);
         if should_exit {

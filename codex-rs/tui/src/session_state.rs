@@ -57,16 +57,19 @@ impl ConfirmedPermissions {
         cwd: &PathUri,
         previous: Option<&Self>,
     ) -> Arc<Self> {
-        let roots = match &settings.environments {
-            Some(environments) => environments
-                .first()
-                .map(|env| {
-                    env.runtime_workspace_roots
-                        .iter()
-                        .cloned()
-                        .map(PathUri::try_from)
-                        .collect::<Result<Vec<_>, _>>()
-                        .unwrap_or_default()
+        // TODO(anp): Track confirmed permissions and workspace roots per environment.
+        let roots = match settings.environments.as_deref() {
+            Some(envs) => envs
+                .iter()
+                .find(|env| {
+                    envs.len() == 1 || env.environment_id == codex_exec_server::LOCAL_ENVIRONMENT_ID
+                })
+                .and_then(|env| {
+                    crate::app_server_session::decode_workspace_roots(
+                        &env.runtime_workspace_roots,
+                        env.environment_id == codex_exec_server::LOCAL_ENVIRONMENT_ID,
+                    )
+                    .ok()
                 })
                 .unwrap_or_default(),
             None => previous
@@ -115,8 +118,9 @@ pub(crate) struct ThreadSessionState {
     /// when the server knows it.
     pub(crate) active_permission_profile: Option<ActivePermissionProfile>,
     pub(crate) cwd: PathUri,
-    /// Native cwd of the primary executor, which can differ from the app-server cwd.
-    pub(crate) primary_environment_cwd: Option<EnvironmentCwd>,
+    /// Native cwd of the sole selected executor, which can differ from the app-server cwd.
+    // TODO(anp): Track each workspace so the sidebar and status line can show its environment.
+    pub(crate) default_environment_cwd: Option<EnvironmentCwd>,
     pub(crate) runtime_workspace_roots: Vec<PathUri>,
     pub(crate) instruction_source_paths: Vec<PathUri>,
     pub(crate) reasoning_effort: Option<codex_protocol::openai_models::ReasoningEffort>,
@@ -133,13 +137,16 @@ pub(crate) struct EnvironmentCwd {
     pub(crate) cwd_is_only_root: bool,
 }
 
-pub(crate) fn primary_environment_cwd(
+pub(crate) fn default_environment_cwd(
     environments: &[ThreadEnvironment],
 ) -> Option<EnvironmentCwd> {
-    environments.first().map(|primary| EnvironmentCwd {
-        path: primary.cwd.clone(),
-        cwd_is_only_root: primary.runtime_workspace_roots == std::slice::from_ref(&primary.cwd),
-        is_server_local: primary.environment_id == codex_exec_server::LOCAL_ENVIRONMENT_ID,
+    let [only] = environments else {
+        return None;
+    };
+    Some(EnvironmentCwd {
+        path: only.cwd.clone(),
+        cwd_is_only_root: only.runtime_workspace_roots == std::slice::from_ref(&only.cwd),
+        is_server_local: only.environment_id == codex_exec_server::LOCAL_ENVIRONMENT_ID,
     })
 }
 
