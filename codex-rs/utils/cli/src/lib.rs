@@ -8,6 +8,7 @@ mod resume_command;
 mod sandbox_mode_cli_arg;
 mod shared_options;
 mod terminal_text;
+mod witlex_fields;
 
 pub use approval_mode_cli_arg::ApprovalModeCliArg;
 pub use cloud_options::CloudOptions;

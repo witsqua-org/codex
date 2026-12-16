@@ -115,6 +115,12 @@ fn legacy_field(parent: &str, segment: &str) -> Result<String, String> {
         .split_ascii_whitespace()
         .find(|name| *name == segment)
         .or_else(|| fields.split_ascii_whitespace().find(|name| *name == "*"))
+        // WitLex: the fork's own settings (witlex_fields.rs).
+        .or_else(|| {
+            crate::witlex_fields::fields(parent)
+                .split_ascii_whitespace()
+                .find(|name| *name == segment)
+        })
         .ok_or_else(|| format!(
             "unknown configuration field `{parent}{separator}{segment}` for -c/--config. Use a dedicated flag or set the key in config.toml."
         ))?;
@@ -293,6 +299,43 @@ mod tests {
                 "tui.effects.starfield".to_string(),
             ])
         );
+    }
+
+    #[test]
+    fn witlex_fields_are_accepted_on_the_command_line() {
+        // WitLex (D205, D215, D217, D252, YE): the fork's own settings, passed by the desktop app with -c.
+        let overrides = CliConfigOverrides {
+            raw_overrides: [
+                "features.witlex_document_guard=true",
+                "memories.pause_file='/tmp/witlex/memories-paused'",
+                "memories.consolidation_cooldown_hours=6",
+                "memories.consolidation_reasoning_effort='low'",
+                "memories.consolidation_max_requests=4",
+                "model_providers.qwen.capabilities.insufficient_quota_is_rate_limit=true",
+                "model_providers.qwen.capabilities.plaintext_function_arguments=true",
+                "model_providers.qwen.capabilities.web_search_actions_require_url=true",
+            ]
+            .map(String::from)
+            .into(),
+        };
+        pretty_assertions::assert_eq!(
+            overrides.legacy_keys().expect("WitLex keys"),
+            BTreeSet::from([
+                "features.witlex_document_guard".to_string(),
+                "memories.consolidation_cooldown_hours".to_string(),
+                "memories.consolidation_max_requests".to_string(),
+                "memories.consolidation_reasoning_effort".to_string(),
+                "memories.pause_file".to_string(),
+                "model_providers.*.capabilities.insufficient_quota_is_rate_limit".to_string(),
+                "model_providers.*.capabilities.plaintext_function_arguments".to_string(),
+                "model_providers.*.capabilities.web_search_actions_require_url".to_string(),
+            ])
+        );
+        // Still frozen: a name no one defined.
+        let unknown = CliConfigOverrides {
+            raw_overrides: vec!["memories.witlex_future=1".into()],
+        };
+        assert!(unknown.legacy_keys().is_err());
     }
 
     #[test]
