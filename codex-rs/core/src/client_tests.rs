@@ -58,6 +58,7 @@ use codex_protocol::models::ResponseItem;
 use codex_protocol::models::ToolResultMetadata;
 use codex_protocol::models::ToolResultSource;
 use codex_protocol::models::ToolResultSources;
+use codex_protocol::models::WebSearchAction;
 use codex_protocol::openai_models::ModelInfo;
 use codex_protocol::openai_models::ModelsResponse;
 use codex_protocol::openai_models::ReasoningEffort;
@@ -124,6 +125,15 @@ fn test_model_client_with_ids(
     context_ids: ThreadContextIds,
 ) -> ModelClient {
     let provider = create_oss_provider_with_base_url("https://example.com/v1", WireApi::Responses);
+    test_model_client_for_provider(provider, thread_id, session_source, context_ids)
+}
+
+fn test_model_client_for_provider(
+    provider: ModelProviderInfo,
+    thread_id: ThreadId,
+    session_source: SessionSource,
+    context_ids: ThreadContextIds,
+) -> ModelClient {
     ModelClient::new(
         codex_model_provider::create_model_provider(provider, /*auth_manager*/ None),
         AgentIdentityAuthPolicy::JwtOnly,
@@ -1346,6 +1356,128 @@ fn reasoning_effort_for_requests_preserves_non_ultra_and_persistent_behavior() {
             ReasoningEffort::Custom("disabled".to_string()),
         )
     );
+}
+
+fn web_search_call(id: &str, action: WebSearchAction) -> ResponseItem {
+    ResponseItem::WebSearchCall {
+        encrypted_content: None,
+        id: Some(codex_protocol::ResponseItemId::from_server(id.to_string())),
+        status: Some("completed".to_string()),
+        action: Some(action),
+        internal_chat_message_metadata_passthrough: None,
+    }
+}
+
+fn request_input_for_provider(
+    web_search_actions_require_url: Option<bool>,
+    prompt: &Prompt,
+) -> Vec<ResponseItem> {
+    let mut provider =
+        create_oss_provider_with_base_url("https://qwen.example/v1", WireApi::Responses);
+    provider.capabilities = Some(codex_model_provider_info::ModelProviderCapabilities {
+        web_search_actions_require_url,
+        ..Default::default()
+    });
+    let client = test_model_client_for_provider(
+        provider,
+        ThreadId::new(),
+        SessionSource::Cli,
+        thread_context_ids(),
+    );
+    let build = |prompt: &Prompt| {
+        client
+            .build_responses_request(
+                prompt,
+                &test_model_info(),
+                /*effort*/ None,
+                codex_protocol::config_types::ReasoningSummary::None,
+                /*service_tier*/ None,
+                &test_responses_metadata_for_client(
+                    &client,
+                    /*turn_id*/ None,
+                    format!("{}:0", client.state.thread_id),
+                    /*parent_thread_id*/ None,
+                    TestCodexResponsesRequestKind::Turn,
+                ),
+                /*include_internal*/ true,
+            )
+            .expect("build responses request")
+            .input
+    };
+    // The request puts the base instructions in front of the prompt's items.
+    let prefix = build(&Prompt::default()).len();
+    build(prompt).split_off(prefix)
+}
+
+/// WitLex: Qwen returned a web_search_call whose open_page action had `url: ""` and then refused
+/// every later request of that chat (400 "Invalid 'action.url': url is required when action.type
+/// is 'open_page'."). A provider that requires the URL opts in; only the request copy changes.
+#[test]
+fn web_search_calls_without_a_url_leave_the_request_only_when_the_provider_requires_one() {
+    let user = ResponseItem::Message {
+        id: None,
+        role: "user".to_string(),
+        content: vec![ContentItem::InputText {
+            text: "find the case".to_string(),
+        }],
+        phase: None,
+        status: None,
+        encrypted_content: None,
+        internal_chat_message_metadata_passthrough: None,
+    };
+    let search = web_search_call(
+        "ws_search",
+        WebSearchAction::Search {
+            query: Some("securities fraud 2026".to_string()),
+            queries: None,
+        },
+    );
+    let opened = web_search_call(
+        "ws_opened",
+        WebSearchAction::OpenPage {
+            url: Some("https://www.court.gov.cn/".to_string()),
+        },
+    );
+    let found = web_search_call(
+        "ws_found",
+        WebSearchAction::FindInPage {
+            url: Some("https://www.court.gov.cn/".to_string()),
+            pattern: Some("judgment".to_string()),
+        },
+    );
+    let prompt = Prompt {
+        input: vec![
+            user.clone(),
+            search.clone(),
+            web_search_call(
+                "ws_empty",
+                WebSearchAction::OpenPage {
+                    url: Some(String::new()),
+                },
+            ),
+            opened.clone(),
+            web_search_call("ws_missing", WebSearchAction::OpenPage { url: None }),
+            web_search_call(
+                "ws_find_blank",
+                WebSearchAction::FindInPage {
+                    url: Some("  ".to_string()),
+                    pattern: Some("judgment".to_string()),
+                },
+            ),
+            found.clone(),
+        ],
+        ..Default::default()
+    };
+    let original = prompt.input.clone();
+
+    assert_eq!(
+        request_input_for_provider(Some(true), &prompt),
+        vec![user, search, opened, found]
+    );
+    for unset in [None, Some(false)] {
+        assert_eq!(request_input_for_provider(unset, &prompt), original);
+    }
+    assert_eq!(prompt.input, original);
 }
 
 #[derive(Default)]

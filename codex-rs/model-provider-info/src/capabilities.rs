@@ -30,6 +30,12 @@ pub struct ModelProviderCapabilities {
     /// spawn_agent, send_message and followup_task then deliver their `message` as plain text
     /// instead of an `encrypted_content` part the provider rejects. Defaults to false.
     pub plaintext_function_arguments: Option<bool>,
+    /// WitLex: the provider refuses a `web_search_call` input item whose `open_page` or
+    /// `find_in_page` action has no URL, although its own hosted search can return one (Qwen:
+    /// 400 "Invalid 'action.url': url is required when action.type is 'open_page'."), and every
+    /// later request of that chat then fails. When true, such items are left out of each request;
+    /// the recorded history keeps them. Defaults to false.
+    pub web_search_actions_require_url: Option<bool>,
 }
 
 /// Remote context-compaction protocols supported by a model provider.

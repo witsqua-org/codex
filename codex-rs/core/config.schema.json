@@ -3419,6 +3419,10 @@
             }
           ],
           "description": "Remote context-compaction protocol; omission preserves provider defaults."
+        },
+        "web_search_actions_require_url": {
+          "description": "WitLex: the provider refuses a `web_search_call` input item whose `open_page` or `find_in_page` action has no URL, although its own hosted search can return one (Qwen: 400 \"Invalid 'action.url': url is required when action.type is 'open_page'.\"), and every later request of that chat then fails. When true, such items are left out of each request; the recorded history keeps them. Defaults to false.",
+          "type": "boolean"
         }
       },
       "type": "object"

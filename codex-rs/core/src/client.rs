@@ -94,6 +94,7 @@ use codex_protocol::config_types::ReasoningSummary as ReasoningSummaryConfig;
 use codex_protocol::config_types::Verbosity as VerbosityConfig;
 use codex_protocol::models::ResponseItem;
 use codex_protocol::models::ToolResultBody;
+use codex_protocol::models::WebSearchAction;
 use codex_protocol::openai_models::ModelInfo;
 use codex_protocol::openai_models::ReasoningEffort as ReasoningEffortConfig;
 use codex_protocol::protocol::AuthRecoveryEvent;
@@ -1280,6 +1281,18 @@ impl ModelClient {
                     false
                 }
             });
+        }
+        // WitLex: a provider that refuses its own URL-less open_page / find_in_page calls opts in.
+        // Filter only the request copy; persisted history remains unchanged.
+        if self
+            .state
+            .provider
+            .info()
+            .capabilities
+            .and_then(|capabilities| capabilities.web_search_actions_require_url)
+            .unwrap_or(false)
+        {
+            input.retain(|item| !is_web_search_call_without_url(item));
         }
         let is_openai = self.state.provider.info().is_openai();
         let request_ids = self.state.context_ids.request_ids(self.state.thread_id);
@@ -3706,6 +3719,19 @@ impl WebsocketTelemetry for ApiTelemetry {
         self.session_telemetry
             .record_websocket_text_event(text, kind, duration);
     }
+}
+
+/// A `web_search_call` whose page action names no URL (absent, empty or blank).
+fn is_web_search_call_without_url(item: &ResponseItem) -> bool {
+    matches!(
+        item,
+        ResponseItem::WebSearchCall {
+            action: Some(
+                WebSearchAction::OpenPage { url } | WebSearchAction::FindInPage { url, .. }
+            ),
+            ..
+        } if url.as_deref().is_none_or(|url| url.trim().is_empty())
+    )
 }
 
 #[cfg(test)]
