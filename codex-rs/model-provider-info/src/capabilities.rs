@@ -36,6 +36,10 @@ pub struct ModelProviderCapabilities {
     /// later request of that chat then fails. When true, such items are left out of each request;
     /// the recorded history keeps them. Defaults to false.
     pub web_search_actions_require_url: Option<bool>,
+    /// A trusted host can opt its Codex endpoint into tool search on a catalog miss.
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub tool_search_fallback: bool,
 }
 
 /// Remote context-compaction protocols supported by a model provider.
