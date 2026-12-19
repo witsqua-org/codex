@@ -252,6 +252,121 @@ async fn responses_follow_proxy_and_network_policy_changes_within_a_turn() {
     ));
 }
 
+/// WitLex fork: the Responses HTTP pool outlives its turn, with upstream's isolation.
+#[tokio::test]
+async fn responses_http_pool_is_kept_across_turns_of_the_same_owner() {
+    use super::http_transport::IdleResponsesTransport;
+    use codex_http_client::NetworkPolicyController;
+    use codex_login::default_client::ClientRedirectPolicy;
+
+    const CHILD: &str = "CODEX_TEST_CROSS_TURN_POOL_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let output = tokio::process::Command::new(std::env::current_exe().unwrap())
+            .arg("--exact")
+            .arg("client::tests::responses_http_pool_is_kept_across_turns_of_the_same_owner")
+            .env(CHILD, "1")
+            // Fixed proxy settings make the pool reusable on every platform.
+            .env("HTTP_PROXY", "http://127.0.0.1:1")
+            .env("HTTPS_PROXY", "http://127.0.0.1:1")
+            .env("NO_PROXY", "127.0.0.1,localhost")
+            .env_remove("CODEX_CA_CERTIFICATE")
+            .env_remove("SSL_CERT_FILE")
+            .env_remove("SSL_CERT_DIR")
+            .output()
+            .await
+            .unwrap();
+        assert!(
+            output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "{output:?}"
+        );
+        return;
+    }
+    let mut setup = test_model_client(SessionSource::Cli)
+        .current_client_setup(super::ClientRouting::Workspace)
+        .await
+        .unwrap();
+    setup.api_provider.base_url = "http://127.0.0.1:1".into();
+    let idle = IdleResponsesTransport::default();
+    let first = AuthManager::from_auth_for_testing(CodexAuth::from_api_key("first")).auth_owner();
+    let other = AuthManager::from_auth_for_testing(CodexAuth::from_api_key("other")).auth_owner();
+    // One turn's last request: build or reuse the pool, then let its stream complete or not.
+    async fn turn(
+        idle: &IdleResponsesTransport,
+        owner: &codex_login::AuthOwner,
+        setup: &super::CurrentClientSetup,
+        completed: bool,
+    ) -> super::ResponsesTurnState {
+        let mut turn = super::ResponsesTurnState::new(Some(owner.clone()), /*token*/ None)
+            .with_idle_http(idle);
+        turn.http.for_request(setup).await.unwrap();
+        let done = turn.http.start_request().expect("reusable settings");
+        if completed {
+            done.send(()).unwrap();
+        }
+        turn
+    }
+    let pool = |turn: &super::ResponsesTurnState| turn.http.cached_settings().unwrap();
+
+    let mut previous = turn(&idle, &first, &setup, true).await;
+    let mut kept = pool(&previous);
+    idle.keep(&mut previous);
+    let mut next = turn(&idle, &first, &setup, true).await;
+    assert!(
+        Arc::ptr_eq(&kept, &pool(&next)),
+        "the next turn reuses the pool"
+    );
+
+    // Another owner never receives it, and gets a new pool.
+    idle.keep(&mut next);
+    let mut next = turn(&idle, &other, &setup, true).await;
+    assert!(
+        !Arc::ptr_eq(&kept, &pool(&next)),
+        "another owner builds its own pool"
+    );
+    kept = pool(&next);
+    idle.keep(&mut next);
+    let mut next = turn(&idle, &other, &setup, true).await;
+    assert!(Arc::ptr_eq(&kept, &pool(&next)));
+
+    // Upstream's per-request checks still apply to a kept pool.
+    let controller = NetworkPolicyController::default();
+    let changes: [&dyn Fn(&mut super::CurrentClientSetup); 3] = [
+        &|setup| setup.auth_revision = Some(setup.auth_revision.unwrap_or_default() + 1),
+        &|setup| setup.redirect_policy = ClientRedirectPolicy::Reject,
+        &|setup| {
+            setup.http_client_factory = setup
+                .http_client_factory
+                .clone()
+                .with_network_policy(controller.policy())
+        },
+    ];
+    for change in changes {
+        kept = pool(&next);
+        idle.keep(&mut next);
+        change(&mut setup);
+        next = turn(&idle, &other, &setup, true).await;
+        assert!(
+            !Arc::ptr_eq(&kept, &pool(&next)),
+            "a changed setup builds a new pool"
+        );
+    }
+
+    // A stream that did not complete leaves a pool the next turn does not reuse.
+    idle.keep(&mut next);
+    let mut unfinished = turn(&idle, &other, &setup, false).await;
+    kept = pool(&unfinished);
+    idle.keep(&mut unfinished);
+    let mut next = turn(&idle, &other, &setup, true).await;
+    assert!(!Arc::ptr_eq(&kept, &pool(&next)));
+
+    // A turn with a sticky-routing token keeps upstream's per-turn pool.
+    next.token.set("turn-state".into()).unwrap();
+    idle.keep(&mut next);
+    assert!(next.http.cached_settings().is_some(), "not handed on");
+    let fresh = super::ResponsesTurnState::new(Some(other), /*token*/ None).with_idle_http(&idle);
+    assert!(fresh.http.cached_settings().is_none());
+}
+
 #[test_case::test_case(None; "credential_auth")]
 #[test_case::test_case(Some(RuntimeAuthMode::DualHeader); "dual_header")]
 #[test_case::test_case(Some(RuntimeAuthMode::AssertionOnly); "assertion_only")]

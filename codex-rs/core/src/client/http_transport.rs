@@ -1,4 +1,5 @@
 //! Scope the routing token and HTTP pool to one owner and turn. Rebuild and sign every request.
+//! WitLex fork: without a routing token the pool also outlives the turn ([`IdleResponsesTransport`]).
 
 use super::CurrentClientSetup;
 use codex_api::ReqwestTransport;
@@ -13,7 +14,9 @@ use codex_login::default_client::default_headers;
 use codex_model_provider::ResponsesConnectionKey;
 use codex_protocol::error::Result;
 use std::sync::Arc;
+use std::sync::Mutex as StdMutex;
 use std::sync::OnceLock;
+use std::sync::PoisonError;
 use tokio::sync::oneshot;
 
 pub(crate) struct ResponsesTurnState {
@@ -29,6 +32,51 @@ impl ResponsesTurnState {
             token: Arc::new(token.map(OnceLock::from).unwrap_or_default()),
             http: ResponsesTransportCache::default(),
         }
+    }
+
+    /// WitLex fork: start the turn with the session's idle pool (see [`IdleResponsesTransport`]).
+    pub(crate) fn with_idle_http(mut self, idle: &IdleResponsesTransport) -> Self {
+        self.http = idle.take(self.owner.as_ref());
+        self
+    }
+}
+
+/// WitLex fork: the Responses HTTP pool kept between the turns of one session.
+///
+/// Upstream drops the pool with its turn, so every turn opens a new connection. Here the pool
+/// waits with its auth owner for the session's next turn of the same, still current owner, and
+/// [`ResponsesTransportCache::for_request`] still checks it as within a turn: the proxy and trust
+/// settings, provider, auth revision, runtime, redirects, factory and default headers, and that
+/// the last stream completed. The routing token is never carried: a turn that received one
+/// (`x-codex-turn-state`, sticky routing) keeps upstream's per-turn pool too.
+#[derive(Default)]
+pub(crate) struct IdleResponsesTransport(
+    StdMutex<Option<(Option<AuthOwner>, ResponsesTransportCache)>>,
+);
+
+impl IdleResponsesTransport {
+    fn take(&self, owner: Option<&AuthOwner>) -> ResponsesTransportCache {
+        let idle = self.0.lock().unwrap_or_else(PoisonError::into_inner).take();
+        match idle {
+            Some((idle_owner, http))
+                if idle_owner.as_ref() == owner && owner.is_none_or(AuthOwner::is_current) =>
+            {
+                http
+            }
+            _ => ResponsesTransportCache::default(),
+        }
+    }
+
+    /// Keeps the turn's pool unless the turn used sticky routing or its owner is no longer current.
+    pub(crate) fn keep(&self, turn: &mut ResponsesTurnState) {
+        if turn.http.0.is_none()
+            || turn.token.get().is_some()
+            || turn.owner.as_ref().is_some_and(|owner| !owner.is_current())
+        {
+            return;
+        }
+        let http = std::mem::take(&mut turn.http);
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some((turn.owner.clone(), http));
     }
 }
 
@@ -129,5 +177,13 @@ impl ResponsesTransportCache {
             ReqwestTransport::from_http_client(client),
             TransportPreparation::Blocking,
         ))
+    }
+}
+
+// WitLex fork: lets tests tell one cached pool from a rebuilt one.
+#[cfg(test)]
+impl ResponsesTransportCache {
+    pub(super) fn cached_settings(&self) -> Option<Arc<HttpClientReuseKey>> {
+        self.0.as_ref().map(|cached| Arc::clone(&cached.settings))
     }
 }

@@ -236,6 +236,8 @@ struct ModelClientState {
     websocket: StdMutex<WebsocketState>,
     /// Last full tool list used for sampling, retained across turns and connection resets.
     last_inference_tools: StdMutex<Option<Arc<[ToolSpec]>>>,
+    /// WitLex fork: the Responses HTTP pool between turns.
+    idle_http: http_transport::IdleResponsesTransport,
 }
 
 impl std::fmt::Debug for ModelClientState {
@@ -747,6 +749,7 @@ impl ModelClient {
                 agent_identity_session_fallback: AgentIdentitySessionFallback::default(),
                 websocket: StdMutex::default(),
                 last_inference_tools: StdMutex::new(None),
+                idle_http: Default::default(),
             }),
             agent_identity_policy,
             prompt_cache_key_policy: PromptCacheKey::default(),
@@ -890,7 +893,8 @@ impl ModelClient {
             turn_state: ResponsesTurnState::new(
                 websocket_session.auth_owner.clone(),
                 /*token*/ None,
-            ),
+            )
+            .with_idle_http(&self.state.idle_http),
             websocket_session,
             websocket_generation,
         }
@@ -1888,6 +1892,8 @@ impl ModelClient {
 
 impl Drop for ModelClientSession {
     fn drop(&mut self) {
+        // WitLex fork: hand the HTTP pool to the session's next turn.
+        self.client.state.idle_http.keep(&mut self.turn_state);
         let mut state = self.client.websocket_state();
         if state.is_current(self.websocket_generation) {
             state.cached = std::mem::take(&mut self.websocket_session);
