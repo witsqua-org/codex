@@ -180,25 +180,36 @@ pub struct HttpClientReuseKey {
     #[cfg(target_os = "macos")]
     trust: crate::native_roots::PlatformTrust,
     pub(crate) proxy: ProxyRouting,
+    /// WitLex fork: the macOS manual proxies a transport-default client is pinned to.
+    #[cfg(target_os = "macos")]
+    pub(crate) macos_proxies: Option<macos::ManualProxies>,
     pub(crate) fallback: OnceLock<()>,
 }
 
 #[cfg(target_os = "macos")]
 fn reusable_default_proxy(
     env: &dyn EnvSource,
-    disabled: fn() -> Option<bool>,
-) -> Option<ProxyRouting> {
+    // WitLex fork: was `disabled: fn() -> Option<bool>`.
+    system: fn() -> Option<macos::ManualProxies>,
+) -> Option<(ProxyRouting, Option<macos::ManualProxies>)> {
     let configured = |name: &str| proxy_env_value(env, name).is_some();
     let http = configured("HTTP_PROXY");
     let https = configured("HTTPS_PROXY");
     if http && https {
-        return Some(ProxyRouting::TransportDefault);
+        return Some((ProxyRouting::TransportDefault, None));
     }
     // Partial overrides can still pick up the missing values from the OS.
     if http || https || configured("ALL_PROXY") {
         return None;
     }
-    disabled()?.then_some(ProxyRouting::Direct)
+    // WitLex fork: upstream reused only when both manual proxies were off. Key on the proxies
+    // themselves instead (pinned at build): a system proxy keeps one pool until it changes.
+    let proxies = system()?;
+    Some(if proxies.is_direct() {
+        (ProxyRouting::Direct, None)
+    } else {
+        (ProxyRouting::TransportDefault, Some(proxies))
+    })
 }
 
 impl PartialEq for HttpClientFactory {
@@ -249,8 +260,8 @@ impl HttpClientFactory {
             return None;
         }
         #[cfg(target_os = "macos")]
-        let (proxy, trust) = tokio::task::spawn_blocking(|| {
-            let proxy = reusable_default_proxy(&ProcessEnv, macos::manual_proxies_disabled)?;
+        let ((proxy, macos_proxies), trust) = tokio::task::spawn_blocking(|| {
+            let proxy = reusable_default_proxy(&ProcessEnv, macos::manual_proxies)?;
             Some((proxy, crate::native_roots::platform_trust()?))
         })
         .await
@@ -260,6 +271,8 @@ impl HttpClientFactory {
             trust,
             #[cfg(target_os = "macos")]
             proxy,
+            #[cfg(target_os = "macos")]
+            macos_proxies,
             #[cfg(not(target_os = "macos"))]
             proxy: ProxyRouting::TransportDefault,
             fallback: OnceLock::new(),

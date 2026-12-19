@@ -23,26 +23,106 @@ struct MapEnv {
 }
 
 #[cfg(target_os = "macos")]
+fn macos_proxies(http: Option<&str>, https: Option<&str>) -> macos::ManualProxies {
+    macos::ManualProxies {
+        http: http.map(str::to_string),
+        https: https.map(str::to_string),
+    }
+}
+
+#[cfg(target_os = "macos")]
 #[test]
 fn macos_reuse_requires_a_known_proxy_route() {
     let mut env = MapEnv {
         values: HashMap::new(),
     };
     assert_eq!(
-        reusable_default_proxy(&env, || Some(true)),
-        Some(ProxyRouting::Direct)
+        reusable_default_proxy(&env, || Some(macos_proxies(None, None))),
+        Some((ProxyRouting::Direct, None))
     );
-    assert_eq!(reusable_default_proxy(&env, || Some(false)), None);
+    // WitLex fork: manual system proxies are keyed (and pinned) instead of never reused.
+    let clash = || {
+        Some(macos_proxies(
+            Some("http://127.0.0.1:7897"),
+            Some("http://127.0.0.1:7897"),
+        ))
+    };
+    assert_eq!(
+        reusable_default_proxy(&env, clash),
+        Some((ProxyRouting::TransportDefault, clash()))
+    );
     assert_eq!(reusable_default_proxy(&env, || None), None);
 
     env.values
         .insert("https_proxy".into(), "http://proxy".into());
-    assert_eq!(reusable_default_proxy(&env, || Some(true)), None);
+    assert_eq!(reusable_default_proxy(&env, clash), None);
+    env.values.remove("https_proxy");
+    env.values.insert("ALL_PROXY".into(), "http://proxy".into());
+    assert_eq!(reusable_default_proxy(&env, clash), None);
+    env.values
+        .insert("https_proxy".into(), "http://proxy".into());
     env.values
         .insert("HTTP_PROXY".into(), "http://proxy".into());
     assert_eq!(
         reusable_default_proxy(&env, || panic!("unneeded OS lookup")),
-        Some(ProxyRouting::TransportDefault)
+        Some((ProxyRouting::TransportDefault, None))
+    );
+}
+
+/// WitLex fork: a changed system proxy yields another key, so the cached pool is replaced.
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_system_proxy_key_follows_the_manual_proxies() {
+    const CLASH: &str = "http://127.0.0.1:7897";
+    let env = MapEnv {
+        values: HashMap::new(),
+    };
+    let snapshots: [fn() -> Option<macos::ManualProxies>; 6] = [
+        || Some(macos_proxies(Some(CLASH), Some(CLASH))),
+        || Some(macos_proxies(Some(CLASH), Some(CLASH))),
+        || Some(macos_proxies(Some("http://127.0.0.1:7890"), Some(CLASH))),
+        || Some(macos_proxies(Some(CLASH), Some("http://10.0.0.2:7897"))),
+        || Some(macos_proxies(None, Some(CLASH))),
+        || Some(macos_proxies(Some(CLASH), None)),
+    ];
+    let [first, same, changed @ ..] = snapshots.map(|system| reusable_default_proxy(&env, system));
+    assert!(first.is_some());
+    assert_eq!(first, same);
+    for changed in changed {
+        assert!(changed.is_some());
+        assert_ne!(first, changed);
+    }
+}
+
+/// WitLex fork: a client built for a snapshot routes through its proxies, not a fresh OS lookup.
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn macos_pinned_proxies_route_requests() {
+    let Some(trust) = crate::native_roots::platform_trust() else {
+        panic!("platform trust settings should be readable");
+    };
+    let (proxy, thread) = spawn_proxy_listener();
+    let key = HttpClientReuseKey {
+        trust,
+        proxy: ProxyRouting::TransportDefault,
+        macos_proxies: Some(macos_proxies(Some(&format!("http://{proxy}")), None)),
+        fallback: OnceLock::new(),
+    };
+    let url = "http://witlex-pinned-proxy.invalid/responses";
+    let client = HttpClientBuilder::new()
+        .with_reuse_key(Arc::new(key))
+        .build_respecting_outbound_proxy_policy(
+            &HttpClientFactory::new(OutboundProxyPolicy::ReqwestDefault),
+            url,
+            ClientRouteClass::Api,
+        )
+        .expect("client should build");
+    let response = client.get(url).send().await.expect("proxy should answer");
+    assert_eq!(response.status(), http::StatusCode::OK);
+    let request = only_request(thread, "pinned proxy");
+    assert!(
+        request.starts_with(&format!("GET {url} HTTP/1.1")),
+        "{request}"
     );
 }
 

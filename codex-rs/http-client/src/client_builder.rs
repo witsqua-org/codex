@@ -417,6 +417,15 @@ impl HttpClientBuilder {
         {
             builder = builder.no_proxy();
         }
+        // WitLex fork: likewise pin the macOS manual proxies the reuse key was taken with.
+        #[cfg(target_os = "macos")]
+        if let Some(proxies) = self
+            .reuse_key
+            .as_ref()
+            .and_then(|key| key.macos_proxies.as_ref())
+        {
+            builder = proxies.pin(builder);
+        }
         #[cfg(unix)]
         if let Some(path) = self.unix_socket {
             builder = builder.unix_socket(path);
