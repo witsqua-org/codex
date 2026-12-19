@@ -36,6 +36,11 @@ pub struct ModelProviderCapabilities {
     /// later request of that chat then fails. When true, such items are left out of each request;
     /// the recorded history keeps them. Defaults to false.
     pub web_search_actions_require_url: Option<bool>,
+    /// WitLex fork (D293): the provider reports one response's `usage` summed over the model steps
+    /// it ran inside it (hosted web search, tool calls in more than one step), each re-sending the
+    /// prompt. When true, such a usage is counted but does not set the context measurement that
+    /// drives auto-compaction. Defaults to false.
+    pub usage_sums_response_steps: Option<bool>,
     /// A trusted host can opt its Codex endpoint into tool search on a catalog miss.
     #[serde(skip)]
     #[schemars(skip)]

@@ -4358,3 +4358,169 @@ fn text_only_items_count_decoded_content() {
 
     assert_eq!(estimated, "Hello, \"world\"!\nこんにちは".len() as i64);
 }
+
+// WitLex fork (D293): a provider that sums a response's usage over the model steps it ran inside it.
+use crate::context_manager::summed_usage::ResponseSteps;
+
+fn web_search_call() -> ResponseItem {
+    from_value(json!({
+        "type": "web_search_call", "id": "ws_1", "status": "completed",
+        "action": {"type": "search", "query": "latest rust release"},
+    }))
+    .expect("web search call")
+}
+
+fn summed_usage() -> TokenUsage {
+    TokenUsage {
+        input_tokens: 9_800,
+        cached_input_tokens: 6_656,
+        output_tokens: 200,
+        reasoning_output_tokens: 80,
+        total_tokens: 10_000,
+        ..Default::default()
+    }
+}
+
+#[test_case(&[], false; "no output")]
+#[test_case(&["reasoning", "message"], false; "one step")]
+#[test_case(&["reasoning", "function_call"], false; "tool calls in one step")]
+#[test_case(&["reasoning", "function_call", "reasoning", "function_call"], true; "tool calls in two steps")]
+#[test_case(&["web_search_call", "message"], true; "hosted search")]
+fn response_steps_tell_a_summed_usage(items: &[&str], several: bool) {
+    let mut steps = ResponseSteps::default();
+    for kind in items {
+        let item = match *kind {
+            "reasoning" => reasoning_with_encrypted_content(/*len*/ 10),
+            "web_search_call" => web_search_call(),
+            "function_call" => from_value(json!({
+                "type": "function_call", "name": "shell", "arguments": "{}", "call_id": "call-1",
+            }))
+            .expect("function call"),
+            _ => assistant_msg("answer"),
+        };
+        steps.observe(&item);
+    }
+    assert_eq!(steps.ran_several(), several);
+}
+
+#[test]
+fn summed_step_usage_is_counted_but_does_not_measure_the_context() {
+    let mut history = create_history_with_items(vec![user_msg("first"), assistant_msg("reply")]);
+    history.update_token_info(
+        &TokenUsage {
+            input_tokens: 90,
+            output_tokens: 10,
+            total_tokens: 100,
+            ..Default::default()
+        },
+        /*model_context_window*/ None,
+        /*includes_reasoning*/ true,
+        /*input_item_count*/ 0,
+    );
+    let response = [
+        user_msg("search the web"),
+        reasoning_with_encrypted_content(/*len*/ 800),
+        web_search_call(),
+        reasoning_with_encrypted_content(/*len*/ 800),
+        assistant_msg("found it"),
+    ];
+    history.record_items(response.iter(), TruncationPolicy::Tokens(10_000));
+    history.update_token_info_from_summed_steps(
+        &summed_usage(),
+        /*model_context_window*/ Some(800_000),
+        /*includes_reasoning*/ true,
+    );
+
+    // The usage still counts (plan, usage display); the context is the last reading plus what came since.
+    let info = history.token_info().expect("token info");
+    assert_eq!(info.last_token_usage, summed_usage());
+    assert_eq!(info.total_token_usage.total_tokens, 10_100);
+    assert_eq!(info.model_context_window, Some(800_000));
+    let added = response
+        .iter()
+        .map(estimate_item_token_count)
+        .fold(0i64, i64::saturating_add);
+    assert_eq!(history.get_total_token_usage(), 100 + added);
+
+    // Another summed response keeps that reading; a one-step response measures the context again.
+    history.update_token_info_from_summed_steps(
+        &summed_usage(),
+        /*model_context_window*/ None,
+        /*includes_reasoning*/ true,
+    );
+    assert_eq!(history.get_total_token_usage(), 100 + added);
+    let input_item_count = history.raw_items().len();
+    history.update_token_info(
+        &TokenUsage {
+            total_tokens: 400,
+            ..Default::default()
+        },
+        /*model_context_window*/ None,
+        /*includes_reasoning*/ true,
+        input_item_count,
+    );
+    assert_eq!(history.get_total_token_usage(), 400);
+}
+
+#[test]
+fn a_first_summed_response_is_estimated_from_the_history() {
+    let items = vec![
+        user_msg("search the web"),
+        reasoning_with_encrypted_content(/*len*/ 800),
+        web_search_call(),
+        reasoning_with_encrypted_content(/*len*/ 800),
+        assistant_msg("found it"),
+    ];
+    let mut history = create_history_with_items(items.clone());
+    history.update_token_info_from_summed_steps(
+        &summed_usage(),
+        /*model_context_window*/ None,
+        /*includes_reasoning*/ false,
+    );
+
+    let estimate = items
+        .iter()
+        .map(estimate_item_token_count)
+        .fold(0i64, i64::saturating_add);
+    assert_eq!(history.get_total_token_usage(), estimate);
+}
+
+#[test_case(true; "summed last response")]
+#[test_case(false; "one-step last response")]
+fn a_resumed_reading_of_a_summed_response_is_replaced_by_the_estimate(summed: bool) {
+    let mut items = vec![
+        user_msg("search the web"),
+        reasoning_with_encrypted_content(800),
+    ];
+    if summed {
+        items.extend([web_search_call(), reasoning_with_encrypted_content(800)]);
+    }
+    items.push(assistant_msg("found it"));
+    let mut history = ContextManager::default();
+    history.replace(items);
+    history.set_token_info(Some(TokenUsageInfo {
+        total_token_usage: summed_usage(),
+        last_token_usage: summed_usage(),
+        last_usage_includes_reasoning: Some(true),
+        model_context_window: None,
+    }));
+    let base_instructions = BaseInstructions {
+        text: "You are a helpful assistant.".to_string(),
+        provenance: None,
+    };
+
+    history.measure_resumed_summed_steps(&base_instructions);
+
+    let expected = if summed {
+        history
+            .estimate_token_count_with_base_instructions(&base_instructions)
+            .expect("estimate")
+    } else {
+        10_000
+    };
+    assert_eq!(history.get_total_token_usage(), expected);
+    assert_eq!(
+        history.token_info().expect("token info").last_token_usage,
+        summed_usage()
+    );
+}

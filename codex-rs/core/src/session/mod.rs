@@ -468,6 +468,11 @@ pub(crate) enum TokenUsageContext {
         input_item_count: usize,
     },
     SpendingOnly,
+    /// WitLex fork (D293): a response of several steps whose provider sums their usage
+    /// (`usage_sums_response_steps`): counted, but not a reading of the context.
+    SummedSteps {
+        includes_reasoning: bool,
+    },
 }
 
 /// Which active turn can service a network approval.
@@ -1897,6 +1902,21 @@ impl Session {
         state.get_total_token_usage()
     }
 
+    /// WitLex fork (D293): a resumed or forked chat's saved reading of a response of several steps,
+    /// from a provider that sums their usage, is replaced by the estimate of its history.
+    async fn measure_resumed_summed_steps(&self, turn_context: &TurnContext) {
+        if !crate::context_manager::summed_usage::usage_sums_response_steps(
+            turn_context.provider.info(),
+        ) {
+            return;
+        }
+        let base_instructions = self.get_base_instructions().await;
+        let mut state = self.state.lock().await;
+        state
+            .history
+            .measure_resumed_summed_steps(&base_instructions);
+    }
+
     pub(crate) async fn auto_compact_window_snapshot(&self) -> AutoCompactWindowSnapshot {
         let state = self.state.lock().await;
         state.auto_compact_window_snapshot()
@@ -2059,6 +2079,8 @@ impl Session {
                     let mut state = self.state.lock().await;
                     state.set_token_info(Some(info));
                 }
+                // WitLex fork (D293)
+                self.measure_resumed_summed_steps(&turn_context).await;
                 self.state.lock().await.latest_token_usage_record =
                     Self::last_token_usage_record_from_rollout(&rollout_items);
 
@@ -2105,6 +2127,8 @@ impl Session {
                     let mut state = self.state.lock().await;
                     state.set_token_info(Some(info));
                 }
+                // WitLex fork (D293)
+                self.measure_resumed_summed_steps(&turn_context).await;
                 self.state.lock().await.latest_token_usage_record =
                     Self::last_token_usage_record_from_rollout(&rollout_items);
 
@@ -6596,6 +6620,14 @@ impl Session {
                         ) {
                             state.ensure_auto_compact_window_server_prefill_from_usage(token_usage);
                         }
+                        state.token_info()
+                    }
+                    TokenUsageContext::SummedSteps { includes_reasoning } => {
+                        state.update_token_info_from_summed_steps(
+                            token_usage,
+                            turn_context.model_context_window(),
+                            includes_reasoning,
+                        );
                         state.token_info()
                     }
                     TokenUsageContext::SpendingOnly => {

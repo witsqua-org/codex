@@ -303,7 +303,7 @@ mod tests {
 
     #[test]
     fn witlex_fields_are_accepted_on_the_command_line() {
-        // WitLex (D205, D215, D217, D252, YE): the fork's own settings, passed by the desktop app with -c.
+        // WitLex (D205, D215, D217, D252, D293, YE): the fork's own settings, passed by the desktop app with -c.
         let overrides = CliConfigOverrides {
             raw_overrides: [
                 "features.witlex_document_guard=true",
@@ -313,6 +313,7 @@ mod tests {
                 "memories.consolidation_max_requests=4",
                 "model_providers.qwen.capabilities.insufficient_quota_is_rate_limit=true",
                 "model_providers.qwen.capabilities.plaintext_function_arguments=true",
+                "model_providers.qwen.capabilities.usage_sums_response_steps=true",
                 "model_providers.qwen.capabilities.web_search_actions_require_url=true",
             ]
             .map(String::from)
@@ -328,6 +329,7 @@ mod tests {
                 "memories.pause_file".to_string(),
                 "model_providers.*.capabilities.insufficient_quota_is_rate_limit".to_string(),
                 "model_providers.*.capabilities.plaintext_function_arguments".to_string(),
+                "model_providers.*.capabilities.usage_sums_response_steps".to_string(),
                 "model_providers.*.capabilities.web_search_actions_require_url".to_string(),
             ])
         );

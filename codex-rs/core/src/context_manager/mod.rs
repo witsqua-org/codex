@@ -2,6 +2,8 @@ mod history;
 mod media_availability;
 mod normalize;
 mod sampling;
+// WitLex fork (D293): providers that sum a response's usage over its steps.
+pub(crate) mod summed_usage;
 pub(crate) mod updates;
 
 pub(crate) use history::ContextManager;

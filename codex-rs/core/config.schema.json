@@ -3560,6 +3560,10 @@
           ],
           "description": "Remote context-compaction protocol; omission preserves provider defaults."
         },
+        "usage_sums_response_steps": {
+          "description": "WitLex fork (D293): the provider reports one response's `usage` summed over the model steps it ran inside it (hosted web search, tool calls in more than one step), each re-sending the prompt. When true, such a usage is counted but does not set the context measurement that drives auto-compaction. Defaults to false.",
+          "type": "boolean"
+        },
         "web_search_actions_require_url": {
           "description": "WitLex: the provider refuses a `web_search_call` input item whose `open_page` or `find_in_page` action has no URL, although its own hosted search can return one (Qwen: 400 \"Invalid 'action.url': url is required when action.type is 'open_page'.\"), and every later request of that chat then fails. When true, such items are left out of each request; the recorded history keeps them. Defaults to false.",
           "type": "boolean"

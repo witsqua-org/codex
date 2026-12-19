@@ -3422,6 +3422,11 @@ async fn try_run_sampling_request(
     let mut pending_assessment: Option<codex_api::GuardianAssessment> = None;
     let mut response_completed = false;
     let mut includes_reasoning = step_context.settings.model_info.use_responses_lite;
+    // WitLex fork (D293): what this response did inside it, for a provider that sums its steps' usage.
+    let usage_sums_steps = crate::context_manager::summed_usage::usage_sums_response_steps(
+        turn_context.provider.info(),
+    );
+    let mut response_steps = crate::context_manager::summed_usage::ResponseSteps::default();
     let accept_actor_assessments = turn_context.config.guardian_model_provider.is_none();
     let prompt = Arc::new(prompt);
     let mut resampling = crate::guardian::ResponseResampling::new(&sess, &prompt);
@@ -3689,6 +3694,8 @@ async fn try_run_sampling_request(
             }
             ResponseEvent::OutputItemDone(item) => {
                 between_items = true;
+                // WitLex fork (D293)
+                response_steps.observe(&item);
                 // Serving emits one final value immediately before this item's completion.
                 // After this handoff, the invocation/cell owns it independently of the stream.
                 let guardian_probe = pending_assessment
@@ -4076,6 +4083,9 @@ async fn try_run_sampling_request(
                         },
                         if retry_prompt.is_some() {
                             super::TokenUsageContext::SpendingOnly
+                        } else if usage_sums_steps && response_steps.ran_several() {
+                            // WitLex fork (D293): counted, but the context keeps its own measure.
+                            super::TokenUsageContext::SummedSteps { includes_reasoning }
                         } else {
                             super::TokenUsageContext::Sampling {
                                 includes_reasoning,
@@ -4105,6 +4115,8 @@ async fn try_run_sampling_request(
                     }
                     pending_assessment = None;
                     includes_reasoning = step_context.settings.model_info.use_responses_lite;
+                    // WitLex fork (D293)
+                    response_steps = Default::default();
                     stream = match stream_request(prompt).or_cancel(&cancellation_token).await {
                         Ok(Ok(stream)) => stream,
                         Ok(Err(error)) => break Err(error),

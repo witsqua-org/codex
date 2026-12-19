@@ -3473,6 +3473,8 @@ async fn recompute_token_usage_updates_model_context_window() {
 
 #[test_case(crate::session::TokenUsageContext::Sampling { includes_reasoning: false, input_item_count: 0 }; "sampling")]
 #[test_case(crate::session::TokenUsageContext::SpendingOnly; "spending_only")]
+// WitLex fork (D293)
+#[test_case(crate::session::TokenUsageContext::SummedSteps { includes_reasoning: false }; "summed_steps")]
 #[tokio::test]
 async fn record_token_usage_info_notifies_extension_contributors(
     context: crate::session::TokenUsageContext,
@@ -3584,7 +3586,8 @@ async fn record_token_usage_info_notifies_extension_contributors(
             crate::session::TokenUsageContext::SpendingOnly
         )),
         last_token_usage: match context {
-            crate::session::TokenUsageContext::Sampling { .. } => second_usage.clone(),
+            crate::session::TokenUsageContext::Sampling { .. }
+            | crate::session::TokenUsageContext::SummedSteps { .. } => second_usage.clone(),
             crate::session::TokenUsageContext::SpendingOnly => first_usage.clone(),
         },
         model_context_window: turn_context.model_context_window(),
@@ -3612,7 +3615,10 @@ async fn record_token_usage_info_notifies_extension_contributors(
                 last_usage_includes_reasoning: match context {
                     crate::session::TokenUsageContext::Sampling {
                         includes_reasoning, ..
-                    } => Some(includes_reasoning),
+                    }
+                    | crate::session::TokenUsageContext::SummedSteps { includes_reasoning } => {
+                        Some(includes_reasoning)
+                    }
                     crate::session::TokenUsageContext::SpendingOnly => None,
                 },
                 last_token_usage: second_usage,
@@ -3632,6 +3638,13 @@ async fn record_token_usage_info_notifies_extension_contributors(
         session.token_usage_info().await,
         Some(expected_session_info)
     );
+    // WitLex fork (D293): a usage summed over a response's steps is counted but measures no context.
+    let expected_context = match context {
+        crate::session::TokenUsageContext::Sampling { .. } => 20,
+        crate::session::TokenUsageContext::SpendingOnly
+        | crate::session::TokenUsageContext::SummedSteps { .. } => 33,
+    };
+    assert_eq!(session.get_total_token_usage().await, expected_context);
 }
 
 #[tokio::test]

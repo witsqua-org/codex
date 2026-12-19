@@ -157,6 +157,9 @@ pub(crate) struct ContextManager {
     /// Process-unique so resumed roots cannot match a worker's cached assistant evidence.
     guardian_review_context_revision: u64,
     token_info: Option<TokenUsageInfo>,
+    /// WitLex fork (D293): the context count standing in for `token_info`'s last usage when that
+    /// usage was summed over a response's steps; a new reading with its boundary clears it.
+    context_reading: Option<super::summed_usage::ContextReading>,
     /// History items at this index and later are estimated on top of the saved token count.
     /// Failed responses preserve this index. It is not saved in rollouts.
     last_server_reported_usage_item_count: usize,
@@ -459,6 +462,7 @@ impl ContextManager {
             user_message_revision: 0,
             guardian_review_context_revision: next_guardian_review_context_revision(),
             token_info: None,
+            context_reading: None,
             last_server_reported_usage_item_count: 0,
             last_model_output_item_count: None,
             reference_context_item: None,
@@ -708,6 +712,8 @@ impl ContextManager {
     ) {
         self.last_server_reported_usage_item_count = covered_item_count;
         self.token_info = info;
+        // WitLex fork (D293)
+        self.context_reading = None;
     }
 
     pub(crate) fn set_reference_context_item(&mut self, item: Option<TurnContextItem>) {
@@ -779,6 +785,8 @@ impl ContextManager {
     }
 
     pub(crate) fn set_token_usage_full(&mut self, context_window: i64) {
+        // WitLex fork (D293): a full window is a reading.
+        self.context_reading = None;
         match &mut self.token_info {
             Some(info) => info.fill_to_context_window(context_window),
             None => {
@@ -1343,6 +1351,48 @@ impl ContextManager {
         self.set_token_info_with_boundary(Some(info), covered_item_count);
     }
 
+    /// WitLex fork (D293): a response's usage summed over its steps (`usage_sums_response_steps`):
+    /// counted like any usage, while the context stays the last reading plus the estimate of the
+    /// items since it.
+    pub(crate) fn update_token_info_from_summed_steps(
+        &mut self,
+        usage: &TokenUsage,
+        model_context_window: Option<i64>,
+        includes_reasoning: bool,
+    ) {
+        let reading = self
+            .context_reading
+            .unwrap_or_else(|| super::summed_usage::ContextReading::last(self.token_info.as_ref()));
+        self.token_info = Some(TokenUsageInfo::new_or_append(
+            &self.token_info,
+            usage,
+            includes_reasoning,
+            model_context_window,
+        ));
+        self.context_reading = Some(reading);
+    }
+
+    /// WitLex fork (D293): a resumed chat's saved reading is its last response's usage; when that
+    /// response ran several steps, the context is estimated from the history instead.
+    pub(crate) fn measure_resumed_summed_steps(&mut self, base_instructions: &BaseInstructions) {
+        let mut steps = super::summed_usage::ResponseSteps::default();
+        self.items
+            .iter()
+            .rev()
+            .take_while(|envelope| is_model_generated_item(&envelope.item))
+            .for_each(|envelope| steps.observe(&envelope.item));
+        if !steps.ran_several() {
+            return;
+        }
+        if let Some(tokens) = self.estimate_token_count_with_base_instructions(base_instructions) {
+            self.last_server_reported_usage_item_count = self.items.len();
+            self.context_reading = Some(super::summed_usage::ContextReading {
+                tokens,
+                includes_reasoning: true,
+            });
+        }
+    }
+
     /// Align the context count after history changes or buffered model output is committed.
     pub(crate) fn reset_last_usage_boundary(&mut self) {
         self.last_model_output_item_count = self
@@ -1391,17 +1441,13 @@ impl ContextManager {
     }
 
     pub(crate) fn get_total_token_usage(&self) -> i64 {
-        let last_tokens = self
-            .token_info
-            .as_ref()
-            .map(|info| info.last_token_usage.total_tokens)
-            .unwrap_or(0);
+        // WitLex fork (D293): a summed usage's stand-in reading, else the last usage.
+        let reading = self
+            .context_reading
+            .unwrap_or_else(|| super::summed_usage::ContextReading::last(self.token_info.as_ref()));
+        let last_tokens = reading.tokens;
         let unreported_tokens = self.estimated_tokens_since_last_usage();
-        if self
-            .token_info
-            .as_ref()
-            .is_some_and(|info| info.last_usage_includes_reasoning == Some(true))
-        {
+        if reading.includes_reasoning {
             last_tokens.saturating_add(unreported_tokens)
         } else {
             last_tokens

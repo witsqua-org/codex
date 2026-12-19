@@ -11,9 +11,9 @@ pub(super) fn fields(path: &str) -> &'static str {
         "memories" => {
             "consolidation_cooldown_hours consolidation_max_requests consolidation_reasoning_effort pause_file"
         }
-        // D215, D217, D252: what a provider says of itself.
+        // D215, D217, D252, D293: what a provider says of itself.
         "model_providers.*.capabilities" => {
-            "insufficient_quota_is_rate_limit plaintext_function_arguments web_search_actions_require_url"
+            "insufficient_quota_is_rate_limit plaintext_function_arguments usage_sums_response_steps web_search_actions_require_url"
         }
         _ => "",
     }
