@@ -252,6 +252,10 @@ pub(crate) fn build_tool_router(
         &mut registry,
     );
     let suppress_native = suppress_native_search(turn_context, apps_enabled);
+    // WitLex fork (D296): the step's image model, for the image generation extension's tool.
+    if let Some(model) = step_image_generation_model(turn_context, model_info) {
+        step_store.insert(model);
+    }
     let standalone_web_search_tool = append_extension_tool_executors(
         turn_context,
         model_info,
@@ -1135,12 +1139,7 @@ fn image_generation_available(turn_context: &TurnContext, model_info: &ModelInfo
     let provider = turn_context.provider.info();
     // WitLex fork (D293): an OpenAI-compatible Images API with a model in the catalogue needs no
     // OpenAI sign-in.
-    if provider
-        .capabilities
-        .and_then(|capabilities| capabilities.openai_compatible_images)
-        .unwrap_or(false)
-        && model_info.image_generation_model.is_some()
-    {
+    if step_image_generation_model(turn_context, model_info).is_some() {
         return true;
     }
     provider.uses_openai_actor_authorization()
@@ -1149,6 +1148,23 @@ fn image_generation_available(turn_context: &TurnContext, model_info: &ModelInfo
                 .auth_manager
                 .as_deref()
                 .is_some_and(AuthManager::current_auth_uses_codex_backend))
+}
+
+/// WitLex fork (D293, D296): the Images API model the step's model names, on a provider with an
+/// OpenAI-compatible Images API (`capabilities.openai_compatible_images`).
+pub(crate) fn step_image_generation_model(
+    turn_context: &TurnContext,
+    model_info: &ModelInfo,
+) -> Option<codex_config::types::StepImageGenerationModel> {
+    turn_context
+        .provider
+        .info()
+        .capabilities
+        .and_then(|capabilities| capabilities.openai_compatible_images)
+        .unwrap_or(false)
+        .then(|| model_info.image_generation_model.clone())
+        .flatten()
+        .map(codex_config::types::StepImageGenerationModel)
 }
 
 fn wait_agent_timeout_options(turn_context: &TurnContext) -> WaitAgentTimeoutOptions {

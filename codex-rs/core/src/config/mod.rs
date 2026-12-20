@@ -1589,37 +1589,8 @@ impl From<&Config> for ImageGenerationSettings {
                     .excluded_tool_namespaces
                     .iter()
                     .any(|namespace| namespace == Self::NAMESPACE),
-            compatible_images_model: compatible_images_model(config),
-            image_edits_via_generations: config
-                .model_provider
-                .capabilities
-                .and_then(|capabilities| capabilities.image_edits_via_generations)
-                .unwrap_or(false),
         }
     }
-}
-
-/// WitLex fork (D293): a provider with an OpenAI-compatible Images API takes the image model the
-/// catalogue names for the chat's model (else for any of its models).
-fn compatible_images_model(config: &Config) -> Option<String> {
-    if !config
-        .model_provider
-        .capabilities
-        .and_then(|capabilities| capabilities.openai_compatible_images)
-        .unwrap_or(false)
-    {
-        return None;
-    }
-    let models = &config.model_catalog.as_ref()?.models;
-    models
-        .iter()
-        .find(|model| Some(&model.slug) == config.model.as_ref())
-        .and_then(|model| model.image_generation_model.clone())
-        .or_else(|| {
-            models
-                .iter()
-                .find_map(|model| model.image_generation_model.clone())
-        })
 }
 
 impl AuthManagerConfig for Config {

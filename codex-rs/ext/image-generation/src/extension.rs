@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use codex_config::types::ImageGenerationSettings;
+use codex_config::types::StepImageGenerationModel;
 use codex_extension_api::ConfigContributor;
 use codex_extension_api::ExtensionData;
 use codex_extension_api::ExtensionFuture;
@@ -54,23 +55,47 @@ impl<C> ToolContributor for ImageGenerationExtension<C> {
     /// Creates the image-generation tool exposed by this installed extension.
     fn tools(
         &self,
+        session_store: &ExtensionData,
+        thread_store: &ExtensionData,
+    ) -> Vec<Arc<dyn ToolExecutor>> {
+        self.tools_with_step_model(session_store, thread_store, /*step_model*/ None)
+    }
+
+    /// WitLex fork (D296): the step's image model (`StepImageGenerationModel`, from the step's
+    /// model) decides an OpenAI-compatible Images API's tool.
+    fn tools_for_step(
+        &self,
+        session_store: &ExtensionData,
+        thread_store: &ExtensionData,
+        step_store: &ExtensionData,
+    ) -> Vec<Arc<dyn ToolExecutor>> {
+        self.tools_with_step_model(
+            session_store,
+            thread_store,
+            step_store.get::<StepImageGenerationModel>().as_deref(),
+        )
+    }
+}
+
+impl<C> ImageGenerationExtension<C> {
+    fn tools_with_step_model(
+        &self,
         _session_store: &ExtensionData,
         thread_store: &ExtensionData,
+        step_model: Option<&StepImageGenerationModel>,
     ) -> Vec<Arc<dyn ToolExecutor>> {
         let Some(config) = thread_store.get::<ImageGenerationExtensionConfig>() else {
             return Vec::new();
         };
         let settings = &config.settings;
         let provider = &settings.provider;
-        // WitLex fork (D293): an OpenAI-compatible Images API with a model in the catalogue.
-        let compatible_api =
-            settings
-                .compatible_images_model
-                .clone()
-                .map(|model| CompatibleImagesApi {
-                    model,
-                    edits_via_generations: settings.image_edits_via_generations,
-                });
+        // WitLex fork (D293, D296): an OpenAI-compatible Images API with the step's image model.
+        let capabilities = provider.capabilities.unwrap_or_default();
+        let compatible_api = compatible_images_api(
+            capabilities.openai_compatible_images.unwrap_or(false),
+            capabilities.image_edits_via_generations.unwrap_or(false),
+            step_model,
+        );
         if !provider.is_openai()
             && !provider.requires_openai_auth
             && !provider.uses_openai_actor_authorization()
@@ -112,6 +137,22 @@ impl<C> ToolContributor for ImageGenerationExtension<C> {
     }
 }
 
+/// WitLex fork (D293, D296): the provider's OpenAI-compatible Images API
+/// (`capabilities.openai_compatible_images`) with the step's image model, if both are there.
+pub(crate) fn compatible_images_api(
+    openai_compatible_images: bool,
+    edits_via_generations: bool,
+    step_model: Option<&StepImageGenerationModel>,
+) -> Option<CompatibleImagesApi> {
+    openai_compatible_images
+        .then(|| step_model)
+        .flatten()
+        .map(|model| CompatibleImagesApi {
+            model: model.0.clone(),
+            edits_via_generations,
+        })
+}
+
 /// Installs image generation using the host's settings and artifact storage policy.
 pub fn install<C: Sync + 'static>(
     registry: &mut ExtensionRegistryBuilder<C>,
@@ -131,3 +172,7 @@ pub fn install<C: Sync + 'static>(
     registry.config_contributor(extension.clone());
     registry.tool_contributor(extension);
 }
+
+#[cfg(test)]
+#[path = "extension_tests.rs"]
+mod tests;

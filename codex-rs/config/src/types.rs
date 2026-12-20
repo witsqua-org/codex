@@ -83,17 +83,19 @@ pub struct ImageGenerationSettings {
     pub gif_enabled: bool,
     pub per_environment_context: bool,
     pub deferred: bool,
-    /// WitLex fork (D293): the Images API model of a provider with
-    /// `capabilities.openai_compatible_images` (the model catalogue's `image_generation_model`);
-    /// the tool is offered for such a provider without an OpenAI sign-in.
-    pub compatible_images_model: Option<String>,
-    /// WitLex fork (D293): `capabilities.image_edits_via_generations`.
-    pub image_edits_via_generations: bool,
 }
 
 impl ImageGenerationSettings {
     pub const NAMESPACE: &str = "image_gen";
 }
+
+/// WitLex fork (D293, D296): the Images API model a sampling step's model names
+/// (`ModelInfo::image_generation_model`) on a provider with `capabilities.openai_compatible_images`,
+/// put in the step's extension data before its tools are built: the image generation tool is
+/// offered with it (no OpenAI sign-in needed) and asks for it, so a model switched mid-chat, or
+/// one only a remote catalogue describes, is followed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StepImageGenerationModel(pub String);
 
 /// Last selected grouping in Agent Command Center.
 #[derive(Serialize, Deserialize, Debug, Default, Copy, Clone, PartialEq, Eq, JsonSchema)]

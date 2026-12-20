@@ -4280,3 +4280,38 @@ async fn deferred_tools_stay_declared_as_stubs_when_tool_search_goes_as_a_functi
     codex_plan.assert_visible_contains(&["tool_search"]);
     codex_plan.assert_visible_lacks(&["mcp__searchable"]);
 }
+
+/// WitLex fork (D296): the image model of a provider with an OpenAI-compatible Images API comes
+/// from each step's model (a model switched mid-chat, or one only a remote catalogue describes),
+/// not from the configuration the chat started with.
+#[tokio::test]
+async fn the_image_model_follows_the_step_s_model() {
+    let (_session, mut turn) = make_session_and_context().await;
+    let model_info = |image_model: Option<&str>| {
+        let mut model_info = ModelInfo::clone(turn.model_info());
+        model_info.image_generation_model = image_model.map(str::to_string);
+        model_info
+    };
+    let first = model_info(Some("qwen-image-3.0"));
+    let switched = model_info(Some("qwen-image-3.0-plus"));
+    let without = model_info(None);
+    // Codex's providers: no such API.
+    assert_eq!(super::step_image_generation_model(&turn, &first), None);
+
+    let mut provider_info = turn.provider.info().clone();
+    provider_info.capabilities = Some(codex_model_provider_info::ModelProviderCapabilities {
+        openai_compatible_images: Some(true),
+        ..Default::default()
+    });
+    turn.provider = create_model_provider(provider_info, turn.auth_manager.clone());
+    for (model_info, expected) in [
+        (&first, Some("qwen-image-3.0")),
+        (&switched, Some("qwen-image-3.0-plus")),
+        (&without, None),
+    ] {
+        assert_eq!(
+            super::step_image_generation_model(&turn, model_info),
+            expected.map(|model| codex_config::types::StepImageGenerationModel(model.to_string()))
+        );
+    }
+}
