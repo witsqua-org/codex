@@ -353,7 +353,10 @@ fn the_rejection_is_codexs_format_and_names_the_reader_and_export() {
     let long = format!("cat a.pdf # {}", "x".repeat(300));
     let shortened = read.rejection(&long);
     assert!(shortened.starts_with("`cat a.pdf # xxx"), "{shortened}");
-    assert!(shortened.contains("…` rejected: WitLex reads"), "{shortened}");
+    assert!(
+        shortened.contains("…` rejected: WitLex reads"),
+        "{shortened}"
+    );
     assert_eq!(
         check("sqlite3 a.db .tables").map(|r| r.reader),
         Some("sqlite.file")

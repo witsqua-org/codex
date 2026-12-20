@@ -92,7 +92,11 @@ pub fn start_memories_startup_task(
                 .as_ref()
                 .is_some_and(|path| path.exists())
             {
-                context.counter(MEMORY_STARTUP, /*inc*/ 1, &[("status", "skipped_paused")]);
+                context.counter(
+                    MEMORY_STARTUP,
+                    /*inc*/ 1,
+                    &[("status", "skipped_paused")],
+                );
                 return;
             }
 

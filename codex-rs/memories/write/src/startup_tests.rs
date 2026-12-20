@@ -672,7 +672,9 @@ async fn memories_startup_sends_nothing_while_the_pause_file_exists() -> anyhow:
     db.memories()
         .enqueue_global_consolidation(/*input_watermark*/ 1)
         .await?;
-    let resources = home.path().join("memories/extensions/computer-history/resources");
+    let resources = home
+        .path()
+        .join("memories/extensions/computer-history/resources");
     tokio::fs::create_dir_all(&resources).await?;
     tokio::fs::write(resources.join("summary-6h.md"), "a roll-up").await?;
     seed_required_memory_artifacts(&home.path().join("memories")).await?;
@@ -700,7 +702,10 @@ async fn memories_startup_sends_nothing_while_the_pause_file_exists() -> anyhow:
     .await?;
     trigger_memories_startup(&test).await;
     tokio::time::sleep(Duration::from_secs(2)).await;
-    assert!(phase2.requests().is_empty(), "a paused pipeline sent a request");
+    assert!(
+        phase2.requests().is_empty(),
+        "a paused pipeline sent a request"
+    );
 
     tokio::fs::remove_file(&pause).await?;
     trigger_memories_startup(&test).await;
