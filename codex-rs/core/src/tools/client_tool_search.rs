@@ -157,9 +157,10 @@ pub(crate) fn with_definition(message: &str, spec: &ToolSpec) -> String {
 
 /// A deferred tool's arguments decoded by its real schema. The model writes them against the
 /// stub's open parameter object — even after `tool_search` loaded the definition (seen live with
-/// Qwen) — so an array or object can arrive as a JSON string. Such a string is decoded where the
-/// real schema, at any depth, expects an array or object (and no string) and the string parses as
-/// one; anything else is left for the tool's handler to judge. `None` when nothing changed.
+/// Qwen) — so an array, object, boolean or number can arrive as a JSON string. Such a string is
+/// decoded where the real schema, at any depth, expects that type (and no string) and the string
+/// parses as exactly that JSON (`"true"`, `"3"`, `"[…]"`; an integer only from a whole number);
+/// anything else is left for the tool's handler to judge. `None` when nothing changed.
 pub(crate) fn decode_stringified_arguments(
     arguments: &str,
     spec: &ToolSpec,
@@ -192,7 +193,10 @@ fn decode_by_schema(value: &mut Value, schema: &Value) -> bool {
         && !types.contains(&"string")
         && let Ok(parsed) = serde_json::from_str::<Value>(text)
         && ((parsed.is_array() && types.contains(&"array"))
-            || (parsed.is_object() && types.contains(&"object")))
+            || (parsed.is_object() && types.contains(&"object"))
+            || (parsed.is_boolean() && types.contains(&"boolean"))
+            || ((parsed.is_i64() || parsed.is_u64()) && types.contains(&"integer"))
+            || (parsed.is_number() && types.contains(&"number")))
     {
         *value = parsed;
         changed = true;

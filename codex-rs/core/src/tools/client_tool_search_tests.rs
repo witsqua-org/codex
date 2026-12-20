@@ -321,3 +321,64 @@ fn arguments_already_in_shape_or_not_json_are_left_for_the_handler() {
         None
     );
 }
+
+fn session_tool() -> ToolSpec {
+    ToolSpec::Function(ResponsesApiTool {
+        name: "excel".to_string(),
+        description: "Run code in the session.".to_string(),
+        strict: false,
+        defer_loading: Some(true),
+        parameters: JsonSchema::object(
+            BTreeMap::from([
+                ("code".to_string(), JsonSchema::string(None)),
+                ("reset".to_string(), JsonSchema::boolean(None)),
+                ("timeout".to_string(), JsonSchema::number(None)),
+                ("page".to_string(), JsonSchema::integer(None)),
+                (
+                    "pages".to_string(),
+                    JsonSchema::array(JsonSchema::integer(None), None),
+                ),
+            ]),
+            Some(vec!["code".to_string()]),
+            Some(false.into()),
+        ),
+        output_schema: None,
+    })
+}
+
+#[test]
+fn a_deferred_tool_s_stringified_booleans_and_numbers_are_decoded_by_its_real_schema() {
+    // Seen live: the excel tool's `reset` arrived as "true" and was ignored as not `true`.
+    let arguments = json!({
+        "code": "42",
+        "reset": "true",
+        "timeout": "2.5",
+        "page": "3",
+        "pages": ["1", "2"],
+    })
+    .to_string();
+    let decoded =
+        decode_stringified_arguments(&arguments, &session_tool(), "excel").expect("decoded");
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&decoded).expect("JSON"),
+        json!({ "code": "42", "reset": true, "timeout": 2.5, "page": 3, "pages": [1, 2] })
+    );
+}
+
+#[test]
+fn strings_that_are_not_the_expected_scalar_are_left_for_the_handler() {
+    let spec = session_tool();
+    for arguments in [
+        json!({ "code": "x", "reset": "yes" }),
+        json!({ "code": "x", "page": "2.5" }),
+        json!({ "code": "x", "timeout": "soon" }),
+        json!({ "code": "x", "reset": "1" }),
+        json!({ "code": "x", "reset": false, "page": 1 }),
+    ] {
+        assert_eq!(
+            decode_stringified_arguments(&arguments.to_string(), &spec, "excel"),
+            None,
+            "{arguments}"
+        );
+    }
+}
