@@ -55,6 +55,18 @@ fn preserves_native_efforts_and_translates_persistent_mode() {
 #[test]
 fn persistent_mode_sends_the_catalogue_effort_when_named() {
     let mut model = test_model(/*spec*/ None);
+    model.supported_reasoning_levels = [
+        ReasoningEffort::Low,
+        ReasoningEffort::XHigh,
+        ReasoningEffort::Ultra,
+        ReasoningEffort::Persistent,
+    ]
+    .into_iter()
+    .map(|effort| ReasoningEffortPreset {
+        effort,
+        description: String::new(),
+    })
+    .collect();
     model.persistent_reasoning_effort = Some(ReasoningEffort::XHigh);
     assert_eq!(
         model.resolve_reasoning_effort(ReasoningEffort::Persistent),
@@ -66,6 +78,14 @@ fn persistent_mode_sends_the_catalogue_effort_when_named() {
         model.resolve_reasoning_effort(ReasoningEffort::Persistent),
         ReasoningEffort::Custom("disabled".to_string()),
     );
+    // WitLex fork (D296): so does one the model does not support, or Ultra.
+    for effort in [ReasoningEffort::High, ReasoningEffort::Ultra] {
+        model.persistent_reasoning_effort = Some(effort);
+        assert_eq!(
+            model.resolve_reasoning_effort(ReasoningEffort::Persistent),
+            ReasoningEffort::Custom("disabled".to_string()),
+        );
+    }
 }
 
 #[test]

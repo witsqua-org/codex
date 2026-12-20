@@ -34,11 +34,18 @@ impl ModelInfo {
                 })
                 .unwrap_or(ReasoningEffort::Medium),
             // Keep "persistent" in local settings; the Responses API calls it "disabled".
-            // WitLex fork (D293): unless the catalogue names the provider's own effort for it.
+            // WitLex fork (D293, D296): unless the catalogue names the provider's own effort for
+            // it, one the model supports (checked as Ultra's catalogue effort is).
             ReasoningEffort::Persistent => self
                 .persistent_reasoning_effort
                 .clone()
-                .filter(|effort| *effort != ReasoningEffort::Persistent)
+                .filter(|effort| {
+                    !matches!(effort, ReasoningEffort::Persistent | ReasoningEffort::Ultra)
+                        && self
+                            .supported_reasoning_levels
+                            .iter()
+                            .any(|preset| &preset.effort == effort)
+                })
                 .unwrap_or_else(|| ReasoningEffort::Custom("disabled".to_string())),
             effort => effort,
         }
