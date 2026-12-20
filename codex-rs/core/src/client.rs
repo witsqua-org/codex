@@ -2300,37 +2300,123 @@ fn provider_needs_plain_schema_types(provider: &SharedModelProvider) -> bool {
         .unwrap_or(false)
 }
 
-/// WitLex fork (D293): every `"type": [T, "null"]` in the tools' schemas becomes `"type": T` (a
-/// parameter so typed is never required, so it stays optional); other unions are left as they are.
-fn plain_schema_types(value: &mut serde_json::Value) {
-    match value {
-        serde_json::Value::Object(object) => {
-            if let Some(serde_json::Value::Array(types)) = object.get("type")
-                && types.len() == 2
-                && types.iter().any(|t| t.as_str() == Some("null"))
-                && let Some(other) = types.iter().find(|t| t.as_str() != Some("null")).cloned()
-            {
-                object.insert("type".to_string(), other);
+/// WitLex fork (D293, D296): in the tools' parameter schemas, an optional property (one its object
+/// does not list as required) typed as a union with null — `"type": [T, "null"]`, or
+/// `"anyOf": [X, {"type": "null"}]` (an MCP server's `Option<T>`) — is given its other type;
+/// leaving it out still means none. A required property keeps its union: it may need a null.
+/// Other unions are left as they are.
+fn plain_schema_types(tools: &mut serde_json::Value) {
+    match tools {
+        serde_json::Value::Array(tools) => tools.iter_mut().for_each(plain_schema_types),
+        serde_json::Value::Object(tool) => {
+            if let Some(parameters) = tool.get_mut("parameters") {
+                plain_schema_types_in_schema(parameters);
             }
-            object.values_mut().for_each(plain_schema_types);
+            // A namespace's tools.
+            if let Some(members) = tool.get_mut("tools") {
+                plain_schema_types(members);
+            }
         }
-        serde_json::Value::Array(items) => items.iter_mut().for_each(plain_schema_types),
         _ => {}
     }
 }
 
-/// WitLex fork (D293): whether the provider takes zstd-compressed request bodies
-/// (`capabilities.request_compression_zstd`).
-fn provider_requests_zstd(info: &ModelProviderInfo) -> bool {
-    info.capabilities
-        .and_then(|capabilities| capabilities.request_compression_zstd)
-        .unwrap_or(false)
+fn plain_schema_types_in_schema(schema: &mut serde_json::Value) {
+    let Some(object) = schema.as_object_mut() else {
+        return;
+    };
+    let required = object
+        .get("required")
+        .and_then(serde_json::Value::as_array)
+        .map(|required| {
+            required
+                .iter()
+                .filter_map(serde_json::Value::as_str)
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    if let Some(serde_json::Value::Object(properties)) = object.get_mut("properties") {
+        for (name, property) in properties.iter_mut() {
+            if !required.contains(name) {
+                drop_null_from_union(property);
+            }
+            plain_schema_types_in_schema(property);
+        }
+    }
+    for key in ["items", "additionalProperties"] {
+        if let Some(child) = object.get_mut(key) {
+            plain_schema_types_in_schema(child);
+        }
+    }
+    for key in ["anyOf", "oneOf", "allOf"] {
+        if let Some(serde_json::Value::Array(branches)) = object.get_mut(key) {
+            branches.iter_mut().for_each(plain_schema_types_in_schema);
+        }
+    }
+    for key in ["$defs", "definitions"] {
+        if let Some(serde_json::Value::Object(definitions)) = object.get_mut(key) {
+            definitions
+                .values_mut()
+                .for_each(plain_schema_types_in_schema);
+        }
+    }
+}
+
+fn drop_null_from_union(schema: &mut serde_json::Value) {
+    let Some(object) = schema.as_object_mut() else {
+        return;
+    };
+    let is_null = |value: &serde_json::Value| value.as_str() == Some("null");
+    if let Some(serde_json::Value::Array(types)) = object.get("type")
+        && types.len() == 2
+        && types.iter().any(is_null)
+        && let Some(other) = types.iter().find(|kind| !is_null(kind)).cloned()
+    {
+        object.insert("type".to_string(), other);
+    } else if let Some(serde_json::Value::Array(branches)) = object.get("anyOf")
+        && branches.len() == 2
+        && let Some(null_branch) = branches.iter().position(|branch| {
+            branch
+                .as_object()
+                .is_some_and(|branch| branch.len() == 1 && branch.get("type").is_some_and(is_null))
+        })
+        && let Some(serde_json::Value::Object(other)) = branches.get(1 - null_branch).cloned()
+    {
+        object.remove("anyOf");
+        for (key, value) in other {
+            object.entry(key).or_insert(value);
+        }
+    } else {
+        return;
+    }
+    // A default of null no longer fits the plain type; leaving the property out means it.
+    if object
+        .get("default")
+        .is_some_and(serde_json::Value::is_null)
+    {
+        object.remove("default");
+    }
+}
+
+/// WitLex fork (D293, D296): whether requests go zstd-compressed to a provider that takes such
+/// bodies (`capabilities.request_compression_zstd`); `enable_request_compression` (on unless
+/// turned off) is respected.
+fn provider_requests_zstd(info: &ModelProviderInfo, enable_request_compression: bool) -> bool {
+    enable_request_compression
+        && info
+            .capabilities
+            .and_then(|capabilities| capabilities.request_compression_zstd)
+            .unwrap_or(false)
 }
 
 impl ResponsesHttpExecutor<'_> {
     fn responses_request_compression(&self, auth: Option<&CodexAuth>) -> Compression {
         // WitLex fork (D293): a provider that decodes zstd bodies says so (witlex-api).
-        if provider_requests_zstd(self.client.state.provider.info()) {
+        if provider_requests_zstd(
+            self.client.state.provider.info(),
+            self.client.state.enable_request_compression,
+        ) {
             return Compression::Zstd;
         }
         if self.client.state.enable_request_compression

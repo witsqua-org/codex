@@ -1804,8 +1804,20 @@ fn null_unions_in_tool_schemas_become_plain_types() {
                     "num_last_images_to_include": {"type": ["integer", "null"]},
                     "either": {"type": ["string", "number"]},
                     "prompt": {"type": "string"},
+                    // WitLex fork (D296): an MCP server's `Option<T>`, and required nullables.
+                    "max_results": {
+                        "anyOf": [{"type": "integer", "minimum": 1}, {"type": "null"}],
+                        "default": null,
+                        "description": "At most this many.",
+                    },
+                    "cursor": {"type": ["string", "null"]},
+                    "filter": {"anyOf": [{"type": "object"}, {"type": "null"}]},
+                    "nested": {
+                        "type": "object",
+                        "properties": {"tag": {"type": ["string", "null"]}},
+                    },
                 },
-                "required": ["prompt"],
+                "required": ["prompt", "cursor", "filter"],
             },
         }],
     }]);
@@ -1818,19 +1830,42 @@ fn null_unions_in_tool_schemas_become_plain_types() {
         serde_json::json!(["string", "number"])
     );
     assert_eq!(properties["prompt"]["type"], "string");
+    assert_eq!(
+        properties["max_results"],
+        serde_json::json!({"type": "integer", "minimum": 1, "description": "At most this many."})
+    );
+    // A required property may need its null: its union stays.
+    assert_eq!(
+        properties["cursor"]["type"],
+        serde_json::json!(["string", "null"])
+    );
+    assert_eq!(
+        properties["filter"]["anyOf"],
+        serde_json::json!([{"type": "object"}, {"type": "null"}])
+    );
+    assert_eq!(properties["nested"]["properties"]["tag"]["type"], "string");
 }
 
-/// WitLex fork (D293): witlex-api decodes zstd request bodies; Qwen itself does not.
+/// WitLex fork (D293, D296): witlex-api decodes zstd request bodies; Qwen itself does not. An
+/// explicit `enable_request_compression = false` still turns compression off.
 #[test]
 fn zstd_request_bodies_follow_the_provider_capability() {
-    for (enabled, expected) in [(Some(true), true), (Some(false), false), (None, false)] {
+    for (enabled, compression_feature, expected) in [
+        (Some(true), true, true),
+        (Some(true), false, false),
+        (Some(false), true, false),
+        (None, true, false),
+    ] {
         let mut provider =
             create_oss_provider_with_base_url("https://witlex.example/v1", WireApi::Responses);
         provider.capabilities = Some(codex_model_provider_info::ModelProviderCapabilities {
             request_compression_zstd: enabled,
             ..Default::default()
         });
-        assert_eq!(super::provider_requests_zstd(&provider), expected);
+        assert_eq!(
+            super::provider_requests_zstd(&provider, compression_feature),
+            expected
+        );
     }
 }
 

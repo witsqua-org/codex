@@ -62,12 +62,14 @@ pub struct ModelProviderCapabilities {
     pub image_edits_via_generations: Option<bool>,
     /// WitLex fork (D293): the provider decodes `Content-Encoding: zstd` request bodies
     /// (witlex-api; Qwen itself refuses them). When true, Responses requests are sent
-    /// zstd-compressed whatever the sign-in. Defaults to false.
+    /// zstd-compressed whatever the sign-in, unless `enable_request_compression` is turned off.
+    /// Defaults to false.
     pub request_compression_zstd: Option<bool>,
     /// WitLex fork (D293): the provider sends an argument whose schema type is a union with null
     /// (`"type": ["array", "null"]`, schemars' `Option<T>`) as a JSON string (Qwen: `"[\"/a.png\"]"`,
     /// `"1"`), which the tool then refuses. When true, the request copy gives such a parameter its
-    /// one other type; it stays optional. Defaults to false.
+    /// one other type when it is optional (WitLex fork, D296: also `anyOf: [X, {"type":"null"}]`;
+    /// a required one keeps its union). Defaults to false.
     pub plain_tool_schema_types: Option<bool>,
     /// A trusted host can opt its Codex endpoint into tool search on a catalog miss.
     #[serde(skip)]
