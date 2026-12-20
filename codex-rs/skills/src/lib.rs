@@ -64,6 +64,53 @@ const SYSTEM_SKILLS_DIR_NAME: &str = ".system";
 const SKILLS_DIR_NAME: &str = "skills";
 const SYSTEM_SKILLS_MARKER_FILENAME: &str = ".codex-system-skills.marker";
 const SYSTEM_SKILLS_MARKER_SALT: &str = "v1";
+/// WitLex fork (D296): the product an embedding app presents as. Codex's bundled skills say "Codex" in their
+/// descriptions and instructions ("Adjust your own Codex settings", "Create or update a Codex skill"), which reach the
+/// model every turn; an app that is not Codex names itself here and the skills' text files are written with it.
+const PRODUCT_NAME_ENV: &str = "CODEX_BUNDLED_SKILLS_PRODUCT_NAME";
+
+/// WitLex fork (D296): the product name from `CODEX_BUNDLED_SKILLS_PRODUCT_NAME`, if set and not blank.
+fn product_name() -> Option<String> {
+    std::env::var(PRODUCT_NAME_ENV)
+        .ok()
+        .map(|name| name.trim().to_string())
+        .filter(|name| !name.is_empty())
+}
+
+/// WitLex fork (D296): a skill text file with every whole word "Codex" naming `product` instead. Identifiers stay
+/// (`CODEX_HOME`, `~/.codex`, `codex` commands are another case; `Codexes` or `CodexCli` are not whole words), and
+/// only prose files change, never scripts.
+fn with_product_name(path: &std::path::Path, contents: &[u8], product: Option<&str>) -> Vec<u8> {
+    let Some(product) = product else {
+        return contents.to_vec();
+    };
+    let prose = matches!(
+        path.extension().and_then(|ext| ext.to_str()),
+        Some("md" | "yaml" | "yml" | "txt")
+    );
+    let Ok(text) = std::str::from_utf8(contents) else {
+        return contents.to_vec();
+    };
+    if !prose {
+        return contents.to_vec();
+    }
+    let word = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find("Codex") {
+        let before = rest[..at].chars().next_back();
+        let after = rest[at + "Codex".len()..].chars().next();
+        out.push_str(&rest[..at]);
+        out.push_str(if word(before) || word(after) {
+            "Codex"
+        } else {
+            product
+        });
+        rest = &rest[at + "Codex".len()..];
+    }
+    out.push_str(rest);
+    out.into_bytes()
+}
 
 /// Returns the on-disk cache location for embedded system skills from an absolute CODEX_HOME.
 pub fn system_cache_root_dir(codex_home: &AbsolutePathBuf) -> AbsolutePathBuf {
@@ -88,7 +135,8 @@ pub fn install_system_skills(codex_home: &AbsolutePathBuf) -> Result<(), SystemS
     let dest_system = system_cache_root_dir(codex_home);
 
     let marker_path = dest_system.join(SYSTEM_SKILLS_MARKER_FILENAME);
-    let expected_fingerprint = embedded_system_skills_fingerprint();
+    let product = product_name();
+    let expected_fingerprint = embedded_system_skills_fingerprint(product.as_deref());
     if dest_system.as_path().is_dir()
         && read_marker(&marker_path).is_ok_and(|marker| marker == expected_fingerprint)
     {
@@ -100,7 +148,7 @@ pub fn install_system_skills(codex_home: &AbsolutePathBuf) -> Result<(), SystemS
             .map_err(|source| SystemSkillsError::io("remove existing system skills dir", source))?;
     }
 
-    write_embedded_dir(&SYSTEM_SKILLS_DIR, &dest_system)?;
+    write_embedded_dir(&SYSTEM_SKILLS_DIR, &dest_system, product.as_deref())?;
     fs::write(marker_path.as_path(), format!("{expected_fingerprint}\n"))
         .map_err(|source| SystemSkillsError::io("write system skills marker", source))?;
     Ok(())
@@ -113,13 +161,15 @@ fn read_marker(path: &AbsolutePathBuf) -> Result<String, SystemSkillsError> {
         .to_string())
 }
 
-fn embedded_system_skills_fingerprint() -> String {
+fn embedded_system_skills_fingerprint(product: Option<&str>) -> String {
     let mut items = Vec::new();
     collect_fingerprint_items(&SYSTEM_SKILLS_DIR, &mut items);
     items.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
 
     let mut hasher = DefaultHasher::new();
     SYSTEM_SKILLS_MARKER_SALT.hash(&mut hasher);
+    // WitLex fork (D296): another product name writes the skills again.
+    product.hash(&mut hasher);
     for (path, contents_hash) in items {
         path.hash(&mut hasher);
         contents_hash.hash(&mut hasher);
@@ -149,7 +199,11 @@ fn collect_fingerprint_items(dir: &Dir<'_>, items: &mut Vec<(String, Option<u64>
 /// Writes the embedded `include_dir::Dir` to disk under `dest`.
 ///
 /// Preserves the embedded directory structure.
-fn write_embedded_dir(dir: &Dir<'_>, dest: &AbsolutePathBuf) -> Result<(), SystemSkillsError> {
+fn write_embedded_dir(
+    dir: &Dir<'_>,
+    dest: &AbsolutePathBuf,
+    product: Option<&str>,
+) -> Result<(), SystemSkillsError> {
     fs::create_dir_all(dest.as_path())
         .map_err(|source| SystemSkillsError::io("create system skills dir", source))?;
 
@@ -160,7 +214,7 @@ fn write_embedded_dir(dir: &Dir<'_>, dest: &AbsolutePathBuf) -> Result<(), Syste
                 fs::create_dir_all(subdir_dest.as_path()).map_err(|source| {
                     SystemSkillsError::io("create system skills subdir", source)
                 })?;
-                write_embedded_dir(subdir, dest)?;
+                write_embedded_dir(subdir, dest, product)?;
             }
             include_dir::DirEntry::File(file) => {
                 let path = dest.join(file.path());
@@ -169,8 +223,11 @@ fn write_embedded_dir(dir: &Dir<'_>, dest: &AbsolutePathBuf) -> Result<(), Syste
                         SystemSkillsError::io("create system skills file parent", source)
                     })?;
                 }
-                fs::write(path.as_path(), file.contents())
-                    .map_err(|source| SystemSkillsError::io("write system skill file", source))?;
+                fs::write(
+                    path.as_path(),
+                    with_product_name(file.path(), file.contents(), product),
+                )
+                .map_err(|source| SystemSkillsError::io("write system skill file", source))?;
             }
         }
     }
@@ -198,6 +255,74 @@ impl SystemSkillsError {
 mod tests {
     use super::SYSTEM_SKILLS_DIR;
     use super::collect_fingerprint_items;
+    use super::embedded_system_skills_fingerprint;
+    use super::with_product_name;
+    use std::path::Path;
+
+    #[test]
+    fn a_product_name_replaces_codex_in_prose_files_only() {
+        let text = b"Adjust your own Codex settings. Install Codex skills into $CODEX_HOME/skills or ~/.codex; CodexCli, Codexes, (Codex).";
+        let out = with_product_name(Path::new("a/SKILL.md"), text, Some("WitLex"));
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            "Adjust your own WitLex settings. Install WitLex skills into $CODEX_HOME/skills or ~/.codex; CodexCli, Codexes, (WitLex)."
+        );
+        let script = with_product_name(Path::new("a/scripts/x.py"), text, Some("WitLex"));
+        assert_eq!(script, text.to_vec());
+        assert_eq!(
+            with_product_name(Path::new("a/SKILL.md"), text, None),
+            text.to_vec()
+        );
+    }
+
+    #[test]
+    fn the_enabled_bundled_skills_name_no_codex_once_renamed() {
+        fn check(dir: &include_dir::Dir<'_>) {
+            for entry in dir.entries() {
+                match entry {
+                    include_dir::DirEntry::Dir(sub) => check(sub),
+                    include_dir::DirEntry::File(file) => {
+                        let path = file.path();
+                        let off = ["openai-docs", "create-statusline"]
+                            .iter()
+                            .any(|name| path.starts_with(name));
+                        let prose = matches!(
+                            path.extension().and_then(|e| e.to_str()),
+                            Some("md" | "yaml" | "yml")
+                        );
+                        if off || !prose {
+                            continue;
+                        }
+                        let out = String::from_utf8(with_product_name(
+                            path,
+                            file.contents(),
+                            Some("WitLex"),
+                        ))
+                        .unwrap();
+                        for (n, line) in out.lines().enumerate() {
+                            assert!(
+                                !line
+                                    .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                                    .any(|w| w == "Codex"),
+                                "{}:{}: {line}",
+                                path.display(),
+                                n + 1
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        check(&SYSTEM_SKILLS_DIR);
+    }
+
+    #[test]
+    fn the_product_name_is_part_of_the_fingerprint() {
+        assert_ne!(
+            embedded_system_skills_fingerprint(None),
+            embedded_system_skills_fingerprint(Some("WitLex"))
+        );
+    }
 
     #[test]
     fn fingerprint_traverses_nested_entries() {
