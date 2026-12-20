@@ -237,12 +237,15 @@ impl ToolSearchHandler {
         let args = match payload {
             ToolPayload::ToolSearch { arguments } => arguments,
             ToolPayload::Function { arguments } if nested => super::parse_arguments(&arguments)?,
-            // WitLex fork (D293): a provider's `tool_search` function call whose arguments were
-            // not JSON (one that was is recorded as a search call) is answered, not fatal.
-            ToolPayload::Function { .. } => {
-                return Err(FunctionCallError::RespondToModel(format!(
-                    "{TOOL_SEARCH_TOOL_NAME} arguments must be a JSON object with a `query`"
-                )));
+            // WitLex fork (D293, D296): a provider that takes `tool_search` as a function keeps a
+            // call the search cannot run as its function call; its arguments are judged here as
+            // a nested call's are, so the error is that call's output.
+            ToolPayload::Function { arguments }
+                if crate::tools::client_tool_search::client_tool_search_as_function(
+                    step_context.turn.provider.info(),
+                ) =>
+            {
+                super::parse_arguments(&arguments)?
             }
             _ => {
                 return Err(FunctionCallError::Fatal(format!(

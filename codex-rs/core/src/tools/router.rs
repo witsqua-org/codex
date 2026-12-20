@@ -492,18 +492,19 @@ impl ToolRouter {
                         .is_some_and(|tool| is_native_agent_tool(tool, &step_context.turn))
             })
             .cloned();
-        // WitLex fork (D293): a provider that takes `tool_search` as a function writes a deferred
-        // tool's arguments against its open stub: stringified arrays and objects are decoded by the
-        // real schema (client_tool_search::decode_stringified_arguments), and an argument error
-        // carries the tool's full definition (client_tool_search::with_definition).
-        let deferred_spec = (!matches!(source, ToolCallSource::CodeMode { .. })
+        // WitLex fork (D293, D296): a provider that takes `tool_search` as a function writes a
+        // deferred tool's arguments against its open stub: stringified arrays and objects are
+        // decoded by the real schema (client_tool_search::decode_stringified_arguments), and
+        // arguments that still do not fit it are answered with the error and the tool's full
+        // definition (client_tool_search::argument_mismatch, with_definition) before dispatch.
+        let deferred_tool = (!matches!(source, ToolCallSource::CodeMode { .. })
             && crate::tools::client_tool_search::client_tool_search_as_function(
                 step_context.turn.provider.info(),
             ))
         .then(|| self.registered_tool(&tool_name))
         .flatten()
-        .filter(|tool| tool.exposure.is_deferred() && tool.runtime.search_info().is_some())
-        .map(RegisteredTool::spec);
+        .filter(|tool| tool.exposure.is_deferred() && tool.runtime.search_info().is_some());
+        let deferred_spec = deferred_tool.map(RegisteredTool::spec);
         let payload = match (payload, &deferred_spec) {
             (ToolPayload::Function { arguments }, Some(spec)) => ToolPayload::Function {
                 arguments: crate::tools::client_tool_search::decode_stringified_arguments(
@@ -514,6 +515,24 @@ impl ToolRouter {
                 .unwrap_or(arguments),
             },
             (payload, _) => payload,
+        };
+        // WitLex fork (D296)
+        let argument_mismatch = match (&payload, deferred_tool, &deferred_spec) {
+            (ToolPayload::Function { arguments }, Some(tool), Some(spec)) => {
+                match tool.runtime.mcp_tool_info() {
+                    Some(info) => Some(serde_json::Value::Object(
+                        info.tool.input_schema.as_ref().clone(),
+                    )),
+                    None => {
+                        crate::tools::client_tool_search::declared_parameters(spec, &tool_name.name)
+                    }
+                }
+                .and_then(|schema| {
+                    crate::tools::client_tool_search::argument_mismatch(arguments, &schema)
+                })
+                .map(|error| crate::tools::client_tool_search::with_definition(&error, spec))
+            }
+            _ => None,
         };
         let invocation = ToolInvocation {
             session,
@@ -528,18 +547,14 @@ impl ToolRouter {
             environments: Default::default(),
         };
 
-        let result = self
-            .registry
-            .dispatch_any_with_state(invocation, call_state)
-            .await;
-        // WitLex fork (D293).
-        let result = match (result, deferred_spec) {
-            (Err(FunctionCallError::RespondToModel(message)), Some(spec)) => {
-                Err(FunctionCallError::RespondToModel(
-                    crate::tools::client_tool_search::with_definition(&message, &spec),
-                ))
+        // WitLex fork (D296): the tool never runs on arguments that do not fit its schema.
+        let result = match argument_mismatch {
+            Some(message) => Err(FunctionCallError::RespondToModel(message)),
+            None => {
+                self.registry
+                    .dispatch_any_with_state(invocation, call_state)
+                    .await
             }
-            (result, _) => result,
         };
         if let Some(stop) = worker_stop
             && !result

@@ -660,6 +660,9 @@ impl ModelProvider for ConfiguredModelProvider {
         // WitLex fork (D293): a provider that takes `tool_search` as a function (it drops Codex's
         // search items) answers with a function call of that name: record it as Codex's client
         // search call, so its output pairs with it and the history keeps Codex's items.
+        // WitLex fork (D296): only a call the search can run (a JSON object of its parameters
+        // with a query and a non-zero limit); any other stays a function call, which the search
+        // answers with its error as that call's output.
         if self
             .info
             .capabilities
@@ -676,6 +679,11 @@ impl ModelProvider for ConfiguredModelProvider {
             } = item
             && name == "tool_search"
             && let Ok(arguments) = serde_json::from_str::<serde_json::Value>(arguments)
+            && arguments.is_object()
+            && serde_json::from_value::<codex_protocol::models::SearchToolCallParams>(
+                arguments.clone(),
+            )
+            .is_ok_and(|params| params.argument_error().is_none())
         {
             *item = ResponseItem::ToolSearchCall {
                 encrypted_content: None,

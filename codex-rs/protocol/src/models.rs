@@ -2264,6 +2264,22 @@ pub struct SearchToolCallParams {
     pub limit: Option<usize>,
 }
 
+// WitLex fork (D296)
+impl SearchToolCallParams {
+    /// The error the client `tool_search` answers these arguments with (an empty query, a zero
+    /// limit), if any: a provider that takes `tool_search` as a function keeps a call that would
+    /// fail as its function call, so the error reaches the model as that call's output.
+    pub fn argument_error(&self) -> Option<&'static str> {
+        if self.query.trim().is_empty() {
+            Some("query must not be empty")
+        } else if self.limit == Some(0) {
+            Some("limit must be greater than zero")
+        } else {
+            None
+        }
+    }
+}
+
 /// Responses API compatible content items that can be returned by a tool call.
 /// This is a subset of ContentItem with the types we support as function call outputs.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, JsonSchema, TS)]

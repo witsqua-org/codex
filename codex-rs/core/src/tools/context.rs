@@ -313,7 +313,22 @@ impl ToolOutput for ToolSearchOutput {
         true
     }
 
-    fn to_response_item(&self, call_id: &str, _payload: &ToolPayload) -> ResponseInputItem {
+    fn to_response_item(&self, call_id: &str, payload: &ToolPayload) -> ResponseInputItem {
+        // WitLex fork (D296): a search the model called as a function (a provider that takes
+        // `tool_search` as one) answers as that function, with the loaded tools as JSON text.
+        if let ToolPayload::Function { .. } = payload {
+            let tools = self
+                .tools
+                .iter()
+                .filter_map(|tool| serde_json::to_value(tool).ok())
+                .collect::<Vec<_>>();
+            return ResponseInputItem::FunctionCallOutput {
+                call_id: call_id.to_string(),
+                output: codex_protocol::models::FunctionCallOutputPayload::from_text(
+                    crate::tools::client_tool_search::loaded_tools_text(&tools),
+                ),
+            };
+        }
         ResponseInputItem::ToolSearchOutput {
             call_id: call_id.to_string(),
             status: "completed".to_string(),

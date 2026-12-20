@@ -76,10 +76,9 @@ pub(crate) fn input_for_request(input: &mut [ResponseItem]) {
                 id: id.clone(),
                 name: TOOL_SEARCH_TOOL_NAME.to_string(),
                 namespace: None,
-                arguments: match arguments {
-                    Value::String(raw) => raw.clone(),
-                    arguments => arguments.to_string(),
-                },
+                // WitLex fork (D296): always the JSON text of the recorded arguments (a call the
+                // search can run is recorded only as a JSON object).
+                arguments: arguments.to_string(),
                 encrypted_function_args: None,
                 call_id: call_id.clone(),
                 internal_chat_message_metadata_passthrough: None,
@@ -144,8 +143,9 @@ pub(crate) fn loaded_tools_text(tools: &[Value]) -> String {
 
 /// What a deferred tool's argument error says after the error: the tool's full definition, as
 /// `tool_search` would have loaded it (`loaded_tools_text`), so a model that called the stub
-/// without loading it (or with a guessed shape) can call it again rightly. The tool never runs on
-/// arguments its handler refused.
+/// without loading it (or with a guessed shape) can call it again rightly. WitLex fork (D296):
+/// given only for arguments that do not fit the tool's schema (`argument_mismatch`), which never
+/// reach the tool.
 pub(crate) fn with_definition(message: &str, spec: &ToolSpec) -> String {
     let definition = serde_json::to_value(spec)
         .map(|tool| loaded_tools_text(&[tool]))
@@ -167,19 +167,182 @@ pub(crate) fn decode_stringified_arguments(
     name: &str,
 ) -> Option<String> {
     let spec = serde_json::to_value(spec).ok()?;
-    let schema = if spec.get("type").and_then(Value::as_str) == Some("namespace") {
+    let schema = tool_parameters(&spec, name)?;
+    let mut value: Value = serde_json::from_str(arguments).ok()?;
+    decode_by_schema(&mut value, schema).then(|| value.to_string())
+}
+
+/// The parameters schema of the tool `name` in a spec serialised as the Responses API takes it
+/// (a function, or a namespace's member).
+fn tool_parameters<'a>(spec: &'a Value, name: &str) -> Option<&'a Value> {
+    if spec.get("type").and_then(Value::as_str) == Some("namespace") {
         spec.get("tools")?
             .as_array()?
             .iter()
             .find(|tool| tool.get("name").and_then(Value::as_str) == Some(name))?
-            .get("parameters")?
+            .get("parameters")
     } else if spec.get("name").and_then(Value::as_str) == Some(name) {
-        spec.get("parameters")?
+        spec.get("parameters")
     } else {
+        None
+    }
+}
+
+/// WitLex fork (D296): the parameters schema the tool `name` in `spec` declares, without the
+/// types Codex inferred for the Responses API where the schema named none (as Code Mode renders
+/// it), for `argument_mismatch`. An MCP tool is checked against its server's own `input_schema`.
+pub(crate) fn declared_parameters(spec: &ToolSpec, name: &str) -> Option<Value> {
+    let parameters = match spec {
+        ToolSpec::Function(tool) if tool.name == name => &tool.parameters,
+        ToolSpec::Namespace(namespace) => namespace.tools.iter().find_map(|tool| match tool {
+            ResponsesApiNamespaceTool::Function(tool) if tool.name == name => {
+                Some(&tool.parameters)
+            }
+            _ => None,
+        })?,
+        _ => return None,
+    };
+    let mut schema = serde_json::to_value(parameters).ok()?;
+    for path in &parameters.inferred_type_paths {
+        if let Some(node) = schema
+            .pointer_mut(path.as_str())
+            .and_then(Value::as_object_mut)
+        {
+            node.remove("type");
+        }
+    }
+    Some(schema)
+}
+
+/// WitLex fork (D296): why a deferred tool's arguments (decoded) do not fit its real schema, if
+/// they do not. The model writes them against the stub's open parameter object, so a call made
+/// without loading the tool can guess; such a call is answered with this and the full definition
+/// (`with_definition`) and never reaches the tool, its approval prompt or its MCP server. What is
+/// checked, where the schema declares it: JSON arguments, required keys, types (at any depth),
+/// `enum`/`const`, `additionalProperties: false`, and `anyOf`/`oneOf` (some branch fits). Other
+/// keywords (`$ref`, `allOf`, formats, bounds) are left to the tool.
+pub(crate) fn argument_mismatch(arguments: &str, schema: &Value) -> Option<String> {
+    let value: Value = match serde_json::from_str(arguments) {
+        Ok(value) => value,
+        Err(error) => return Some(format!("the arguments are not valid JSON: {error}")),
+    };
+    schema_mismatch(&value, schema, "arguments")
+}
+
+fn schema_mismatch(value: &Value, schema: &Value, path: &str) -> Option<String> {
+    let Some(schema) = schema.as_object() else {
         return None;
     };
-    let mut value: Value = serde_json::from_str(arguments).ok()?;
-    decode_by_schema(&mut value, schema).then(|| value.to_string())
+    for keyword in ["anyOf", "oneOf"] {
+        if let Some(branches) = schema.get(keyword).and_then(Value::as_array)
+            && !branches.is_empty()
+            && branches
+                .iter()
+                .all(|branch| schema_mismatch(value, branch, path).is_some())
+        {
+            return Some(format!("`{path}` does not match any of its allowed shapes"));
+        }
+    }
+    let types: Vec<&str> = match schema.get("type") {
+        Some(Value::String(kind)) => vec![kind.as_str()],
+        Some(Value::Array(kinds)) => kinds.iter().filter_map(Value::as_str).collect(),
+        _ => Vec::new(),
+    };
+    if !types.is_empty() && !types.iter().any(|kind| has_type(value, kind)) {
+        return Some(format!(
+            "`{path}` must be {} (got {})",
+            types.join(" or "),
+            json_type(value)
+        ));
+    }
+    if let Some(allowed) = schema.get("enum").and_then(Value::as_array)
+        && !allowed.contains(value)
+    {
+        let allowed = allowed.iter().map(Value::to_string).collect::<Vec<_>>();
+        return Some(format!("`{path}` must be one of {}", allowed.join(", ")));
+    }
+    if let Some(constant) = schema.get("const")
+        && constant != value
+    {
+        return Some(format!("`{path}` must be {constant}"));
+    }
+    match value {
+        Value::Object(fields) => {
+            for key in schema
+                .get("required")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+            {
+                if !fields.contains_key(key) {
+                    return Some(format!("`{path}` is missing the required `{key}`"));
+                }
+            }
+            let properties = schema.get("properties").and_then(Value::as_object);
+            let additional = schema.get("additionalProperties");
+            for (key, field) in fields {
+                let field_path = format!("{path}.{key}");
+                match properties.and_then(|properties| properties.get(key)) {
+                    Some(field_schema) => {
+                        if let Some(error) = schema_mismatch(field, field_schema, &field_path) {
+                            return Some(error);
+                        }
+                    }
+                    None if additional == Some(&Value::Bool(false)) => {
+                        return Some(format!("`{path}` takes no `{key}`"));
+                    }
+                    None => {
+                        if let Some(field_schema) = additional.filter(|schema| schema.is_object())
+                            && let Some(error) = schema_mismatch(field, field_schema, &field_path)
+                        {
+                            return Some(error);
+                        }
+                    }
+                }
+            }
+            None
+        }
+        Value::Array(items) => {
+            let item_schema = schema.get("items")?;
+            items.iter().enumerate().find_map(|(index, item)| {
+                schema_mismatch(item, item_schema, &format!("{path}[{index}]"))
+            })
+        }
+        _ => None,
+    }
+}
+
+fn has_type(value: &Value, kind: &str) -> bool {
+    match kind {
+        "object" => value.is_object(),
+        "array" => value.is_array(),
+        "string" => value.is_string(),
+        "boolean" => value.is_boolean(),
+        "null" => value.is_null(),
+        "number" => value.is_number(),
+        // A whole number written with a fraction (`3.0`) is still an integer.
+        "integer" => {
+            value.is_i64()
+                || value.is_u64()
+                || value
+                    .as_f64()
+                    .is_some_and(|number| number.fract() == 0.0 && number.is_finite())
+        }
+        // A type this check does not know is the tool's to judge.
+        _ => true,
+    }
+}
+
+fn json_type(value: &Value) -> &'static str {
+    match value {
+        Value::Null => "null",
+        Value::Bool(_) => "boolean",
+        Value::Number(_) => "number",
+        Value::String(_) => "string",
+        Value::Array(_) => "array",
+        Value::Object(_) => "object",
+    }
 }
 
 fn decode_by_schema(value: &mut Value, schema: &Value) -> bool {

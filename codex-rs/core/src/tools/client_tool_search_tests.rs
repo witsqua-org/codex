@@ -382,3 +382,135 @@ fn strings_that_are_not_the_expected_scalar_are_left_for_the_handler() {
         );
     }
 }
+
+/// WitLex fork (D296): what makes a deferred tool's arguments not fit its schema.
+#[test]
+fn arguments_that_do_not_fit_the_schema_are_named() {
+    let schema = declared_parameters(&questions_namespace(), "request_user_input")
+        .expect("the tool's parameters");
+    let mismatch = |arguments: Value| argument_mismatch(&arguments.to_string(), &schema);
+    assert_eq!(
+        mismatch(json!({"questions": [{"question": "Which?", "options": [{"label": "A"}]}]})),
+        None
+    );
+    assert_eq!(
+        mismatch(json!({"question": "Which?"})).as_deref(),
+        Some("`arguments` is missing the required `questions`")
+    );
+    assert_eq!(
+        mismatch(json!({"questions": [{"question": "Which?", "options": ["A", "B"]}]})).as_deref(),
+        Some("`arguments.questions[0].options[0]` must be object (got string)")
+    );
+    assert_eq!(
+        mismatch(json!({"questions": [], "style": "bold"})).as_deref(),
+        Some("`arguments` takes no `style`")
+    );
+    assert_eq!(
+        argument_mismatch("{\"questions\": [", &schema)
+            .is_some_and(|error| error.starts_with("the arguments are not valid JSON")),
+        true
+    );
+}
+
+/// WitLex fork (D296): `enum`, `anyOf` (an MCP server's `Option<T>`), whole numbers written with
+/// a fraction, and keywords the check does not know (left to the tool).
+#[test]
+fn enums_unions_and_unknown_keywords_are_judged_leniently() {
+    let schema = json!({
+        "type": "object",
+        "properties": {
+            "mode": {"type": "string", "enum": ["exact", "prefix"]},
+            "limit": {"anyOf": [{"type": "integer"}, {"type": "null"}]},
+            "page": {"type": "integer"},
+            "filter": {"$ref": "#/$defs/filter"},
+            "when": {"type": "string", "format": "date-time"},
+        },
+    });
+    let mismatch = |arguments: Value| argument_mismatch(&arguments.to_string(), &schema);
+    assert_eq!(
+        mismatch(json!({"mode": "exact", "limit": null, "page": 2.0, "filter": [1], "when": "x"})),
+        None
+    );
+    assert_eq!(mismatch(json!({"limit": 5})), None);
+    assert_eq!(
+        mismatch(json!({"mode": "fuzzy"})).as_deref(),
+        Some("`arguments.mode` must be one of \"exact\", \"prefix\"")
+    );
+    assert_eq!(
+        mismatch(json!({"limit": "five"})).as_deref(),
+        Some("`arguments.limit` does not match any of its allowed shapes")
+    );
+    assert_eq!(
+        mismatch(json!({"page": 2.5})).as_deref(),
+        Some("`arguments.page` must be integer (got number)")
+    );
+}
+
+/// WitLex fork (D296): a type Codex inferred for the Responses API where an external schema named
+/// none (here, `string` for an untyped `enum`) is not held against the arguments.
+#[test]
+fn types_inferred_for_the_responses_api_are_not_checked() {
+    let parameters =
+        codex_tools::parse_dynamic_tool(&codex_protocol::dynamic_tools::DynamicToolFunctionSpec {
+            name: "set_level".to_string(),
+            description: "Sets the level.".to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {"level": {"enum": [1, 2, 3]}},
+            }),
+            output_schema: None,
+            defer_loading: true,
+        })
+        .expect("schema")
+        .input_schema;
+    let spec = ToolSpec::Function(ResponsesApiTool {
+        name: "set_level".to_string(),
+        description: "Sets the level.".to_string(),
+        strict: false,
+        defer_loading: Some(true),
+        parameters,
+        output_schema: None,
+    });
+    let schema = declared_parameters(&spec, "set_level").expect("parameters");
+    assert_eq!(argument_mismatch(r#"{"level": 2}"#, &schema), None);
+    assert_eq!(declared_parameters(&spec, "another_tool"), None);
+}
+
+/// WitLex fork (D296): decoding re-serialises the arguments; an integer beyond 64 bits keeps its
+/// digits (serde_json's `arbitrary_precision`, enabled for this build by `codex-tools`).
+#[test]
+fn decoding_keeps_integers_beyond_64_bits_exact() {
+    let arguments =
+        r#"{"code":"x","pages":"[1,2]","reset":"true","page":123456789012345678901234567890}"#;
+    let decoded = decode_stringified_arguments(arguments, &session_tool(), "excel")
+        .expect("the stringified fields are decoded");
+    assert!(
+        decoded.contains("123456789012345678901234567890"),
+        "{decoded}"
+    );
+    assert!(decoded.contains(r#""pages":[1,2]"#), "{decoded}");
+}
+
+/// WitLex fork (D296): a recorded search call's arguments always go as their JSON text, so a
+/// string recorded by an earlier build is still valid JSON in the request.
+#[test]
+fn recorded_search_arguments_go_as_json_text() {
+    let mut input = vec![ResponseItem::ToolSearchCall {
+        encrypted_content: None,
+        id: None,
+        call_id: Some("call_search".to_string()),
+        status: Some("completed".to_string()),
+        execution: "client".to_string(),
+        arguments: json!("browser tab"),
+        internal_chat_message_metadata_passthrough: None,
+    }];
+    input_for_request(&mut input);
+    let ResponseItem::FunctionCall { arguments, .. } = &input[0] else {
+        panic!("expected a function call, got {:?}", input[0]);
+    };
+    assert_eq!(arguments, r#""browser tab""#);
+    assert_eq!(
+        serde_json::from_str::<Value>(arguments).expect("valid JSON"),
+        json!("browser tab")
+    );
+}

@@ -789,3 +789,289 @@ fn namespace_function_names(specs: &[ToolSpec], namespace_name: &str) -> Vec<Str
         })
         .unwrap_or_default()
 }
+
+/// WitLex fork (D296): a deferred tool that counts its runs, for the schema check before dispatch.
+struct DeferredLookupExecutor {
+    runs: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl ToolExecutor for DeferredLookupExecutor {
+    fn tool_name(&self) -> ToolName {
+        ToolName::namespaced("mcp__lookup", "find")
+    }
+
+    fn spec(&self) -> ToolSpec {
+        ToolSpec::Namespace(ResponsesApiNamespace {
+            name: "mcp__lookup".to_string(),
+            description: "Lookup tools.".to_string(),
+            tools: vec![ResponsesApiNamespaceTool::Function(ResponsesApiTool {
+                name: "find".to_string(),
+                description: "Finds a record. Searches by its key.".to_string(),
+                strict: false,
+                parameters: codex_extension_api::parse_tool_input_schema(&json!({
+                    "type": "object",
+                    "properties": {
+                        "key": { "type": "string" },
+                        "limit": { "type": "integer" },
+                        "mode": { "type": "string", "enum": ["exact", "prefix"] },
+                    },
+                    "required": ["key"],
+                    "additionalProperties": false,
+                }))
+                .expect("lookup schema should parse"),
+                output_schema: None,
+                defer_loading: None,
+            })],
+        })
+    }
+
+    fn exposure(&self) -> ToolExposure {
+        ToolExposure::Deferred
+    }
+
+    fn handle<'a>(&'a self, _call: ExtensionToolCall<'a>) -> codex_tools::ToolExecutorFuture<'a> {
+        self.runs.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Box::pin(async {
+            Ok(
+                Box::new(codex_tools::JsonToolOutput::new(json!({ "ok": true })))
+                    as Box<dyn codex_tools::ToolOutput>,
+            )
+        })
+    }
+}
+
+/// WitLex fork (D296): with `client_tool_search_as_function`, a deferred tool's arguments that do
+/// not fit its real schema are answered with the error and its full definition before dispatch
+/// (the tool never runs); arguments that fit run it, and its own errors carry no definition.
+/// Other providers dispatch as Codex does.
+#[tokio::test]
+async fn a_deferred_tool_never_runs_on_arguments_that_do_not_fit_its_schema() -> anyhow::Result<()>
+{
+    for enabled in [Some(true), None] {
+        let (session, mut turn) = make_session_and_context().await;
+        crate::session::tests::update_turn_settings_for_test(&mut turn, |settings| {
+            Arc::make_mut(&mut settings.model_info).supports_search_tool = true;
+        });
+        let mut provider_info = turn.provider.info().clone();
+        provider_info.capabilities = Some(codex_model_provider_info::ModelProviderCapabilities {
+            client_tool_search_as_function: enabled,
+            ..Default::default()
+        });
+        turn.provider =
+            codex_model_provider::create_model_provider(provider_info, turn.auth_manager.clone());
+        let turn = Arc::new(turn);
+        let session = Arc::new(session);
+        let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let step_context = StepContext::for_test(Arc::clone(&turn));
+        let router = test_tool_router(
+            step_context.as_ref(),
+            Vec::new(),
+            vec![Arc::new(DeferredLookupExecutor {
+                runs: Arc::clone(&runs),
+            }) as Arc<dyn ToolExecutor>],
+            &[],
+        );
+        let name = ToolName::namespaced("mcp__lookup", "find");
+        assert!(
+            router
+                .registered_tool(&name)
+                .is_some_and(|tool| tool.exposure.is_deferred()),
+            "the test tool should be deferred"
+        );
+
+        let dispatch = |arguments: serde_json::Value| {
+            let router = &router;
+            let session = Arc::clone(&session);
+            let step_context = Arc::clone(&step_context);
+            async move {
+                let call = router
+                    .build_tool_call(ResponseItem::FunctionCall {
+                        status: None,
+                        encrypted_content: None,
+                        id: None,
+                        name: "find".to_string(),
+                        namespace: Some("mcp__lookup".to_string()),
+                        arguments: arguments.to_string(),
+                        call_id: "call-find".to_string(),
+                        encrypted_function_args: None,
+                        internal_chat_message_metadata_passthrough: None,
+                    })
+                    .expect("build tool call")
+                    .expect("a tool call");
+                router
+                    .dispatch_tool_call_with_code_mode_result(
+                        session,
+                        step_context,
+                        CancellationToken::new(),
+                        Arc::new(tokio::sync::Mutex::new(TurnDiffTracker::new())),
+                        call,
+                        ToolCallSource::Direct,
+                    )
+                    .await
+            }
+        };
+
+        for (arguments, error) in [
+            (
+                json!({ "query": "x" }),
+                "`arguments` is missing the required `key`",
+            ),
+            (
+                json!({ "key": 7 }),
+                "`arguments.key` must be string (got number)",
+            ),
+            (
+                json!({ "key": "a", "mode": "fuzzy" }),
+                "`arguments.mode` must be one of \"exact\", \"prefix\"",
+            ),
+            (
+                json!({ "key": "a", "extra": true }),
+                "`arguments` takes no `extra`",
+            ),
+        ] {
+            let result = dispatch(arguments.clone()).await;
+            if enabled.is_some() {
+                let Err(crate::function_tool::FunctionCallError::RespondToModel(message)) = result
+                else {
+                    panic!(
+                        "{arguments}: expected an answer to the model, got {:?}",
+                        result.err()
+                    );
+                };
+                assert!(message.starts_with(error), "{arguments}: {message}");
+                assert!(
+                    message.contains(r#""name":"mcp__lookup__find""#),
+                    "{arguments}: the full definition should follow: {message}"
+                );
+            } else {
+                assert!(
+                    result.is_ok(),
+                    "{arguments}: Codex dispatches it: {:?}",
+                    result.err()
+                );
+            }
+        }
+        let expected_runs = if enabled.is_some() { 0 } else { 4 };
+        assert_eq!(
+            runs.load(std::sync::atomic::Ordering::SeqCst),
+            expected_runs
+        );
+
+        // Arguments that fit (a stringified integer decoded by the schema) run the tool.
+        let result = dispatch(json!({ "key": "a", "limit": "3" })).await;
+        assert!(result.is_ok(), "{:?}", result.err());
+        assert_eq!(
+            runs.load(std::sync::atomic::Ordering::SeqCst),
+            expected_runs + 1
+        );
+    }
+    Ok(())
+}
+
+/// WitLex fork (D296): a `tool_search` function call the search cannot run (the provider keeps it
+/// a function call) is answered with the search's own error, which the runtime pairs with the
+/// call; one it can run answers as a function, with the loaded tools as JSON text. For other
+/// providers such a call stays unsupported (Codex's fatal error).
+#[tokio::test]
+async fn a_tool_search_function_call_is_answered_as_a_function() -> anyhow::Result<()> {
+    for enabled in [Some(true), None] {
+        let (session, mut turn) = make_session_and_context().await;
+        crate::session::tests::update_turn_settings_for_test(&mut turn, |settings| {
+            Arc::make_mut(&mut settings.model_info).supports_search_tool = true;
+        });
+        let mut provider_info = turn.provider.info().clone();
+        provider_info.capabilities = Some(codex_model_provider_info::ModelProviderCapabilities {
+            client_tool_search_as_function: enabled,
+            ..Default::default()
+        });
+        turn.provider =
+            codex_model_provider::create_model_provider(provider_info, turn.auth_manager.clone());
+        let turn = Arc::new(turn);
+        let session = Arc::new(session);
+        let step_context = StepContext::for_test(Arc::clone(&turn));
+        let router = test_tool_router(
+            step_context.as_ref(),
+            Vec::new(),
+            vec![Arc::new(DeferredLookupExecutor {
+                runs: Default::default(),
+            }) as Arc<dyn ToolExecutor>],
+            &[],
+        );
+        let dispatch = |arguments: &str| {
+            let router = &router;
+            let session = Arc::clone(&session);
+            let step_context = Arc::clone(&step_context);
+            let arguments = arguments.to_string();
+            async move {
+                let call = router
+                    .build_tool_call(ResponseItem::FunctionCall {
+                        status: None,
+                        encrypted_content: None,
+                        id: None,
+                        name: "tool_search".to_string(),
+                        namespace: None,
+                        arguments,
+                        call_id: "call-search".to_string(),
+                        encrypted_function_args: None,
+                        internal_chat_message_metadata_passthrough: None,
+                    })
+                    .expect("build tool call")
+                    .expect("a tool call");
+                router
+                    .dispatch_tool_call_with_code_mode_result(
+                        session,
+                        step_context,
+                        CancellationToken::new(),
+                        Arc::new(tokio::sync::Mutex::new(TurnDiffTracker::new())),
+                        call,
+                        ToolCallSource::Direct,
+                    )
+                    .await
+            }
+        };
+
+        if enabled.is_none() {
+            assert!(matches!(
+                dispatch("{}").await.err(),
+                Some(crate::function_tool::FunctionCallError::Fatal(_))
+            ));
+            continue;
+        }
+        for (arguments, error) in [
+            (
+                "{}",
+                "failed to parse function arguments: missing field `query`",
+            ),
+            (r#"{"query":"  "}"#, "query must not be empty"),
+            (
+                r#"{"query":"record","limit":0}"#,
+                "limit must be greater than zero",
+            ),
+        ] {
+            match dispatch(arguments).await.err() {
+                Some(crate::function_tool::FunctionCallError::RespondToModel(message)) => {
+                    assert!(message.starts_with(error), "{arguments}: {message}");
+                }
+                other => panic!("{arguments}: expected an answer to the model, got {other:?}"),
+            }
+        }
+        let result = match dispatch(r#"{"query":"find a record"}"#).await {
+            Ok(result) => result,
+            Err(error) => panic!("the search should run: {error:?}"),
+        };
+        match result.into_response(/*file_backed_tool_audio*/ false).item {
+            ResponseItem::FunctionCallOutput {
+                call_id, output, ..
+            } => {
+                assert_eq!(call_id.as_deref(), Some("call-search"));
+                let FunctionCallOutputBody::Text(text) = output.body else {
+                    panic!("expected text output");
+                };
+                let loaded: serde_json::Value = serde_json::from_str(&text)?;
+                assert_eq!(loaded["tools"][0]["name"], "mcp__lookup__find");
+            }
+            other => panic!("expected a function call output, got {other:?}"),
+        }
+    }
+    Ok(())
+}

@@ -1183,3 +1183,27 @@ fn a_tool_search_function_call_becomes_codex_s_search_call_when_the_provider_say
         );
     }
 }
+
+/// WitLex fork (D296): only a call `tool_search` can run becomes Codex's search call; any other
+/// stays a function call, so the search's error answers it with an output paired by its call id.
+#[test]
+fn a_tool_search_function_call_the_search_cannot_run_stays_a_function_call() {
+    for arguments in [
+        "{}",
+        r#"{"q":"browser"}"#,
+        r#""browser""#,
+        r#"["browser"]"#,
+        r#"{"query":"   "}"#,
+        r#"{"query":"browser","limit":0}"#,
+        r#"{"query":"browser","limit":-1}"#,
+    ] {
+        let mut item = tool_search_function_call(arguments);
+        provider_with_tool_search_as_function(Some(true))
+            .normalize_completed_output_item(&mut item);
+        assert!(
+            matches!(&item, ResponseItem::FunctionCall { name, arguments: kept, .. }
+                if name == "tool_search" && kept == arguments),
+            "{arguments}: {item:?}"
+        );
+    }
+}
