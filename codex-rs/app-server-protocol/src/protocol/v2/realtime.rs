@@ -350,6 +350,11 @@ pub struct ThreadRealtimeStartParams {
     /// Overrides the configured realtime model for this session only.
     #[ts(optional = nullable)]
     pub model: Option<String>,
+    // WitLex fork (D293): the client's chosen voice per session (as Codex's account voice), so a changed voice needs
+    // no engine restart. Omitted uses `experimental_realtime_voice`.
+    /// Overrides the configured realtime voice for this session only.
+    #[ts(optional = nullable)]
+    pub voice: Option<String>,
     /// Selects text or audio output for the realtime session.
     pub output_modality: RealtimeOutputModality,
     /// Set to false to start without Codex's startup context. Omitted or null includes it.

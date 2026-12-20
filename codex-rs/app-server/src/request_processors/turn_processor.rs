@@ -1525,6 +1525,9 @@ impl TurnRequestProcessor {
                 Some("initialItems")
             } else if params.model.is_some() {
                 Some("model")
+            } else if params.voice.is_some() {
+                // WitLex fork (D293): a voice is session configuration too.
+                Some("voice")
             } else if params.delegation_ack_filler.is_some() {
                 Some("delegationAckFiller")
             } else {
@@ -1558,6 +1561,8 @@ impl TurnRequestProcessor {
                 codex_response_handoff_channel_prefixes: params
                     .codex_response_handoff_channel_prefixes,
                 model: params.model,
+                // WitLex fork (D293): the session's own voice.
+                voice: params.voice,
                 output_modality: params.output_modality,
                 include_startup_context: params
                     .include_startup_context

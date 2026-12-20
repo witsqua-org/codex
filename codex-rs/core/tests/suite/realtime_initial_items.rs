@@ -207,6 +207,7 @@ fn start_params(version: RealtimeConversationVersion) -> ConversationStartParams
         backend_reasoning_status: false,
         codex_response_handoff_channel_prefixes: None,
         model: None,
+        voice: None,
         output_modality: RealtimeOutputModality::Audio,
         include_startup_context: true,
         initial_items: vec![

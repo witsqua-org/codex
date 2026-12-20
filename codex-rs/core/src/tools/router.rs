@@ -492,6 +492,17 @@ impl ToolRouter {
                         .is_some_and(|tool| is_native_agent_tool(tool, &step_context.turn))
             })
             .cloned();
+        // WitLex fork (D293): a provider that takes `tool_search` as a function can call a deferred
+        // tool's stub before loading it, with guessed arguments; its argument error then carries the
+        // tool's full definition (client_tool_search::with_definition).
+        let deferred_spec = (!matches!(source, ToolCallSource::CodeMode { .. })
+            && crate::tools::client_tool_search::client_tool_search_as_function(
+                step_context.turn.provider.info(),
+            ))
+        .then(|| self.registered_tool(&tool_name))
+        .flatten()
+        .filter(|tool| tool.exposure.is_deferred() && tool.runtime.search_info().is_some())
+        .map(RegisteredTool::spec);
         let invocation = ToolInvocation {
             session,
             step_context,
@@ -509,6 +520,15 @@ impl ToolRouter {
             .registry
             .dispatch_any_with_state(invocation, call_state)
             .await;
+        // WitLex fork (D293).
+        let result = match (result, deferred_spec) {
+            (Err(FunctionCallError::RespondToModel(message)), Some(spec)) => {
+                Err(FunctionCallError::RespondToModel(
+                    crate::tools::client_tool_search::with_definition(&message, &spec),
+                ))
+            }
+            (result, _) => result,
+        };
         if let Some(stop) = worker_stop
             && !result
                 .as_ref()

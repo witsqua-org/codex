@@ -183,6 +183,7 @@ fn start_params() -> ConversationStartParams {
         backend_reasoning_status: false,
         codex_response_handoff_channel_prefixes: None,
         model: None,
+        voice: None,
         output_modality: RealtimeOutputModality::Audio,
         include_startup_context: true,
         initial_items: Vec::new(),
@@ -659,6 +660,7 @@ async fn conversation_start_defaults_to_v2_and_gpt_realtime_1_5() -> Result<()> 
     test.codex
         .submit(Op::RealtimeConversationStart(ConversationStartParams {
             model: None,
+            voice: None,
             version: None,
             ..start_params()
         }))
@@ -891,6 +893,7 @@ async fn conversation_webrtc_frameless_chatgpt_sends_codex_headers_to_backend(
     codex
         .submit(Op::RealtimeConversationStart(ConversationStartParams {
             model: model.map(str::to_string),
+            voice: None,
             include_startup_context: false,
             initial_items: vec![ConversationTextParams {
                 text: "private voice transcript".to_string(),
@@ -1047,6 +1050,7 @@ async fn conversation_webrtc_start_posts_generated_session() -> Result<()> {
     test.codex
         .submit(Op::RealtimeConversationStart(ConversationStartParams {
             model: Some("session-override-model".to_string()),
+            voice: None,
             transport: Some(ConversationStartTransport::Webrtc {
                 sdp: "v=offer\r\n".to_string(),
             }),

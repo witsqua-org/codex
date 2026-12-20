@@ -4283,6 +4283,7 @@ mod tests {
                 ])),
                 thread_id: "thr_123".to_string(),
                 model: Some("realtime-treatment-model".to_string()),
+                voice: None,
                 output_modality: RealtimeOutputModality::Audio,
                 include_startup_context: Some(false),
                 initial_items: Some(vec![
@@ -4322,6 +4323,7 @@ mod tests {
                         "final": ["[DONE]"]
                     },
                     "model": "realtime-treatment-model",
+                    "voice": null,
                     "outputModality": "audio",
                     "includeStartupContext": false,
                     "initialItems": [
@@ -4363,6 +4365,7 @@ mod tests {
                 codex_response_handoff_channel_prefixes: None,
                 thread_id: "thr_123".to_string(),
                 model: None,
+                voice: None,
                 output_modality: RealtimeOutputModality::Audio,
                 include_startup_context: None,
                 initial_items: None,
@@ -4389,6 +4392,7 @@ mod tests {
                     "codexResponseHandoffMode": null,
                     "codexResponseHandoffChannelPrefixes": null,
                     "model": null,
+                    "voice": null,
                     "outputModality": "audio",
                     "includeStartupContext": null,
                     "initialItems": null,
@@ -4416,6 +4420,7 @@ mod tests {
                 codex_response_handoff_channel_prefixes: None,
                 thread_id: "thr_123".to_string(),
                 model: None,
+                voice: None,
                 output_modality: RealtimeOutputModality::Audio,
                 include_startup_context: None,
                 initial_items: None,
@@ -4442,6 +4447,7 @@ mod tests {
                     "codexResponseHandoffMode": null,
                     "codexResponseHandoffChannelPrefixes": null,
                     "model": null,
+                    "voice": null,
                     "outputModality": "audio",
                     "includeStartupContext": null,
                     "initialItems": null,

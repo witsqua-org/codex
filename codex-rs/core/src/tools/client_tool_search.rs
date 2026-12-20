@@ -142,6 +142,19 @@ pub(crate) fn loaded_tools_text(tools: &[Value]) -> String {
     serde_json::json!({ "tools": flat }).to_string()
 }
 
+/// What a deferred tool's argument error says after the error: the tool's full definition, as
+/// `tool_search` would have loaded it (`loaded_tools_text`), so a model that called the stub
+/// without loading it (or with a guessed shape) can call it again rightly. The tool never runs on
+/// arguments its handler refused.
+pub(crate) fn with_definition(message: &str, spec: &ToolSpec) -> String {
+    let definition = serde_json::to_value(spec)
+        .map(|tool| loaded_tools_text(&[tool]))
+        .unwrap_or_default();
+    format!(
+        "{message}\n\nThe tool's full definition, as {TOOL_SEARCH_TOOL_NAME} loads it — call it again with these parameters: {definition}"
+    )
+}
+
 /// The stub a deferred tool is declared as: its name, its description's first sentence and the
 /// note, and an open parameter object. A namespace keeps its name and description; a freeform
 /// member, which has no parameters to open, is left out.

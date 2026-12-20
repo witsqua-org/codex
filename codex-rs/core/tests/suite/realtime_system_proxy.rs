@@ -143,6 +143,7 @@ async fn webrtc_sideband_honors_configured_system_proxy() -> Result<()> {
             backend_reasoning_status: false,
             codex_response_handoff_channel_prefixes: None,
             model: None,
+            voice: None,
             output_modality: RealtimeOutputModality::Audio,
             include_startup_context: false,
             initial_items: Vec::new(),

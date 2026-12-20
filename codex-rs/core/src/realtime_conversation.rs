@@ -1849,6 +1849,8 @@ async fn prepare_realtime_start(
                 || params.prompt.is_some()
                 || (!params.initial_items.is_empty() && !should_include_local_history)
                 || params.model.is_some()
+                // WitLex fork (D293).
+                || params.voice.is_some()
                 || params.delegation_ack_filler.is_some()
             {
                 return Err(CodexErr::InvalidRequest(
@@ -2090,9 +2092,12 @@ pub(crate) async fn build_realtime_session_config(
         event_parser,
         session_mode,
         output_modality: params.output_modality,
-        // WitLex fork (D293): a provider's own voice and transcription model.
+        // WitLex fork (D293): a provider's own voice and transcription model; the session's voice first.
         voice_settings: codex_api::RealtimeVoiceSettings {
-            voice: config.experimental_realtime_voice.clone(),
+            voice: params
+                .voice
+                .clone()
+                .or_else(|| config.experimental_realtime_voice.clone()),
             transcription_model: config.experimental_realtime_transcription_model.clone(),
         },
     })

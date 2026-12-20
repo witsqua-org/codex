@@ -207,6 +207,8 @@ pub struct ConversationStartParams {
     pub codex_response_handoff_channel_prefixes: Option<BTreeMap<String, Vec<String>>>,
     /// Overrides the configured realtime model for this session only.
     pub model: Option<String>,
+    /// WitLex fork (D293): overrides the configured realtime voice for this session only.
+    pub voice: Option<String>,
     /// Selects whether the realtime session should produce text or audio output.
     pub output_modality: RealtimeOutputModality,
     /// Whether to append Codex's startup context to the realtime backend prompt.

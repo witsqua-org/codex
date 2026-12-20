@@ -19,6 +19,7 @@ fn realtime_start_debug_redacts_text_and_transport() {
             vec![secret.to_owned()],
         )])),
         model: Some(secret.to_owned()),
+        voice: None,
         output_modality: RealtimeOutputModality::Audio,
         include_startup_context: true,
         initial_items: vec![ConversationTextParams {

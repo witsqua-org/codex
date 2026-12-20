@@ -939,6 +939,7 @@ async fn host_drain_closes_realtime_after_handoff_error() -> anyhow::Result<()> 
             backend_reasoning_status: false,
             codex_response_handoff_channel_prefixes: None,
             model: None,
+            voice: None,
             output_modality: codex_protocol::protocol::RealtimeOutputModality::Audio,
             include_startup_context: false,
             initial_items: Vec::new(),

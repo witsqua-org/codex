@@ -202,3 +202,35 @@ fn server_executed_search_items_are_left_as_they_are() {
     input_for_request(&mut input);
     assert_eq!(input, vec![call]);
 }
+
+#[test]
+fn an_argument_error_from_a_deferred_tool_carries_its_full_definition() {
+    // Qwen calls a stub it never loaded with guessed arguments (seen live: request_user_input's
+    // options sent in another shape); the refusal gives the definition a search would have.
+    let message = with_definition("failed to parse function arguments", &browser_namespace());
+    let (head, definition) = message
+        .split_once("\n\n")
+        .expect("the error, then the definition");
+    assert_eq!(head, "failed to parse function arguments");
+    let json_start = definition.find('{').expect("the definition's JSON");
+    let loaded: serde_json::Value =
+        serde_json::from_str(&definition[json_start..]).expect("JSON as tool_search gives it");
+    let names: Vec<&str> = loaded["tools"]
+        .as_array()
+        .expect("tools")
+        .iter()
+        .map(|tool| tool["name"].as_str().expect("name"))
+        .collect();
+    assert_eq!(
+        names,
+        vec![
+            "mcp__witlex_browser__browser",
+            "mcp__witlex_browser__computer"
+        ]
+    );
+    assert_eq!(
+        loaded["tools"][0]["parameters"]["required"],
+        json!(["code"])
+    );
+    assert!(loaded["tools"][0].get("defer_loading").is_none());
+}
