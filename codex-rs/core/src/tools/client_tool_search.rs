@@ -155,6 +155,70 @@ pub(crate) fn with_definition(message: &str, spec: &ToolSpec) -> String {
     )
 }
 
+/// A deferred tool's arguments decoded by its real schema. The model writes them against the
+/// stub's open parameter object — even after `tool_search` loaded the definition (seen live with
+/// Qwen) — so an array or object can arrive as a JSON string. Such a string is decoded where the
+/// real schema, at any depth, expects an array or object (and no string) and the string parses as
+/// one; anything else is left for the tool's handler to judge. `None` when nothing changed.
+pub(crate) fn decode_stringified_arguments(
+    arguments: &str,
+    spec: &ToolSpec,
+    name: &str,
+) -> Option<String> {
+    let spec = serde_json::to_value(spec).ok()?;
+    let schema = if spec.get("type").and_then(Value::as_str) == Some("namespace") {
+        spec.get("tools")?
+            .as_array()?
+            .iter()
+            .find(|tool| tool.get("name").and_then(Value::as_str) == Some(name))?
+            .get("parameters")?
+    } else if spec.get("name").and_then(Value::as_str) == Some(name) {
+        spec.get("parameters")?
+    } else {
+        return None;
+    };
+    let mut value: Value = serde_json::from_str(arguments).ok()?;
+    decode_by_schema(&mut value, schema).then(|| value.to_string())
+}
+
+fn decode_by_schema(value: &mut Value, schema: &Value) -> bool {
+    let types: Vec<&str> = match schema.get("type") {
+        Some(Value::String(kind)) => vec![kind.as_str()],
+        Some(Value::Array(kinds)) => kinds.iter().filter_map(Value::as_str).collect(),
+        _ => Vec::new(),
+    };
+    let mut changed = false;
+    if let Value::String(text) = value
+        && !types.contains(&"string")
+        && let Ok(parsed) = serde_json::from_str::<Value>(text)
+        && ((parsed.is_array() && types.contains(&"array"))
+            || (parsed.is_object() && types.contains(&"object")))
+    {
+        *value = parsed;
+        changed = true;
+    }
+    match value {
+        Value::Object(fields) => {
+            let properties = schema.get("properties").and_then(Value::as_object);
+            let additional = schema.get("additionalProperties").filter(|s| s.is_object());
+            for (key, field) in fields.iter_mut() {
+                if let Some(field_schema) = properties.and_then(|p| p.get(key)).or(additional) {
+                    changed |= decode_by_schema(field, field_schema);
+                }
+            }
+        }
+        Value::Array(items) => {
+            if let Some(item_schema) = schema.get("items") {
+                for item in items.iter_mut() {
+                    changed |= decode_by_schema(item, item_schema);
+                }
+            }
+        }
+        _ => {}
+    }
+    changed
+}
+
 /// The stub a deferred tool is declared as: its name, its description's first sentence and the
 /// note, and an open parameter object. A namespace keeps its name and description; a freeform
 /// member, which has no parameters to open, is left out.

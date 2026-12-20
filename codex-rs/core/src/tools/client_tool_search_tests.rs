@@ -234,3 +234,90 @@ fn an_argument_error_from_a_deferred_tool_carries_its_full_definition() {
     );
     assert!(loaded["tools"][0].get("defer_loading").is_none());
 }
+
+fn questions_namespace() -> ToolSpec {
+    let option = JsonSchema::object(
+        BTreeMap::from([("label".to_string(), JsonSchema::string(None))]),
+        Some(vec!["label".to_string()]),
+        Some(false.into()),
+    );
+    let question = JsonSchema::object(
+        BTreeMap::from([
+            ("question".to_string(), JsonSchema::string(None)),
+            ("options".to_string(), JsonSchema::array(option, None)),
+        ]),
+        Some(vec!["question".to_string()]),
+        Some(false.into()),
+    );
+    ToolSpec::Namespace(ResponsesApiNamespace {
+        name: "message_user".to_string(),
+        description: "Ask the user questions.".to_string(),
+        tools: vec![ResponsesApiNamespaceTool::Function(ResponsesApiTool {
+            name: "request_user_input".to_string(),
+            description: "Request user input.".to_string(),
+            strict: false,
+            defer_loading: Some(true),
+            parameters: JsonSchema::object(
+                BTreeMap::from([
+                    ("questions".to_string(), JsonSchema::array(question, None)),
+                    ("note".to_string(), JsonSchema::string(None)),
+                ]),
+                Some(vec!["questions".to_string()]),
+                Some(false.into()),
+            ),
+            output_schema: None,
+        })],
+    })
+}
+
+#[test]
+fn a_deferred_tool_s_stringified_structured_arguments_are_decoded_by_its_real_schema() {
+    // Seen live: Qwen generates a deferred tool's arguments against its open stub even after
+    // loading it, so `questions` (an array) arrived as a JSON string — at every level.
+    let arguments = json!({
+        "questions": json!([{
+            "question": "Which colour?",
+            "options": json!([{ "label": "Red" }, { "label": "Blue" }]).to_string(),
+        }]).to_string(),
+        "note": "[kept as text]",
+    })
+    .to_string();
+    let decoded =
+        decode_stringified_arguments(&arguments, &questions_namespace(), "request_user_input")
+            .expect("decoded");
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&decoded).expect("JSON"),
+        json!({
+            "questions": [{
+                "question": "Which colour?",
+                "options": [{ "label": "Red" }, { "label": "Blue" }],
+            }],
+            "note": "[kept as text]",
+        })
+    );
+}
+
+#[test]
+fn arguments_already_in_shape_or_not_json_are_left_for_the_handler() {
+    let spec = questions_namespace();
+    let in_shape = json!({ "questions": [{ "question": "Which colour?" }] }).to_string();
+    assert_eq!(
+        decode_stringified_arguments(&in_shape, &spec, "request_user_input"),
+        None
+    );
+    let not_json = json!({ "questions": "[{ not json" }).to_string();
+    assert_eq!(
+        decode_stringified_arguments(&not_json, &spec, "request_user_input"),
+        None
+    );
+    let wrong_type =
+        json!({ "questions": "{\"question\": \"an object, not a list\"}" }).to_string();
+    assert_eq!(
+        decode_stringified_arguments(&wrong_type, &spec, "request_user_input"),
+        None
+    );
+    assert_eq!(
+        decode_stringified_arguments(&in_shape, &spec, "another_tool"),
+        None
+    );
+}
