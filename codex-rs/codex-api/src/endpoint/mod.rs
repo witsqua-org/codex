@@ -22,6 +22,7 @@ pub use realtime_websocket::RealtimeOutputModality;
 pub use realtime_websocket::RealtimeSessionConfig;
 pub use realtime_websocket::RealtimeSessionMode;
 pub use realtime_websocket::RealtimeTranscriptState;
+pub use realtime_websocket::RealtimeVoiceSettings;
 pub use realtime_websocket::RealtimeWebsocketClient;
 pub use realtime_websocket::RealtimeWebsocketConnection;
 pub use realtime_websocket::RealtimeWebsocketEvents;

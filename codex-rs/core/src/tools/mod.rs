@@ -1,5 +1,7 @@
 mod approvals;
 pub(crate) mod call_trace;
+// WitLex fork (D293): tool_search for a provider that follows only function calls.
+pub(crate) mod client_tool_search;
 pub(crate) mod code_mode;
 pub(crate) mod context;
 mod control_tool_analytics;

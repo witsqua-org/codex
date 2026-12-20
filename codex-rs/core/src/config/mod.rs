@@ -1177,6 +1177,10 @@ pub struct Config {
     /// Experimental / do not use. Selects the realtime websocket model/snapshot
     /// used for the `Op::RealtimeConversation` connection.
     pub experimental_realtime_ws_model: Option<String>,
+    /// WitLex fork (D293): the realtime V2 voice; unset keeps OpenAI's.
+    pub experimental_realtime_voice: Option<String>,
+    /// WitLex fork (D293): the realtime V2 input transcription model; unset keeps OpenAI's.
+    pub experimental_realtime_transcription_model: Option<String>,
     /// Experimental / do not use. Realtime websocket session selection.
     /// `version` controls v1/v2 and `type` controls conversational/transcription.
     pub realtime: RealtimeConfig,
@@ -1585,8 +1589,37 @@ impl From<&Config> for ImageGenerationSettings {
                     .excluded_tool_namespaces
                     .iter()
                     .any(|namespace| namespace == Self::NAMESPACE),
+            compatible_images_model: compatible_images_model(config),
+            image_edits_via_generations: config
+                .model_provider
+                .capabilities
+                .and_then(|capabilities| capabilities.image_edits_via_generations)
+                .unwrap_or(false),
         }
     }
+}
+
+/// WitLex fork (D293): a provider with an OpenAI-compatible Images API takes the image model the
+/// catalogue names for the chat's model (else for any of its models).
+fn compatible_images_model(config: &Config) -> Option<String> {
+    if !config
+        .model_provider
+        .capabilities
+        .and_then(|capabilities| capabilities.openai_compatible_images)
+        .unwrap_or(false)
+    {
+        return None;
+    }
+    let models = &config.model_catalog.as_ref()?.models;
+    models
+        .iter()
+        .find(|model| Some(&model.slug) == config.model.as_ref())
+        .and_then(|model| model.image_generation_model.clone())
+        .or_else(|| {
+            models
+                .iter()
+                .find_map(|model| model.image_generation_model.clone())
+        })
 }
 
 impl AuthManagerConfig for Config {
@@ -5100,6 +5133,9 @@ impl Config {
             experimental_realtime_webrtc_call_base_url: cfg
                 .experimental_realtime_webrtc_call_base_url,
             experimental_realtime_ws_model: cfg.experimental_realtime_ws_model,
+            experimental_realtime_voice: cfg.experimental_realtime_voice,
+            experimental_realtime_transcription_model: cfg
+                .experimental_realtime_transcription_model,
             realtime: cfg
                 .realtime
                 .map_or_else(RealtimeConfig::default, |realtime| {

@@ -1699,6 +1699,141 @@ fn web_search_calls_without_a_url_leave_the_request_only_when_the_provider_requi
     assert_eq!(prompt.input, original);
 }
 
+/// WitLex fork (D293): a provider that drops `tool_search` items is sent them as a function call.
+#[test]
+fn tool_search_goes_as_a_function_only_when_the_provider_says_so() {
+    let search = codex_tools::ToolSpec::ToolSearch {
+        execution: "client".to_string(),
+        description: "# Tool discovery".to_string(),
+        parameters: codex_tools::JsonSchema::object(Default::default(), None, Some(false.into())),
+    };
+    let prompt = Prompt {
+        input: vec![
+            ResponseItem::ToolSearchCall {
+                encrypted_content: None,
+                id: None,
+                call_id: Some("call_search".to_string()),
+                status: Some("completed".to_string()),
+                execution: "client".to_string(),
+                arguments: serde_json::json!({"query": "browser"}),
+                internal_chat_message_metadata_passthrough: None,
+            },
+            ResponseItem::ToolSearchOutput {
+                id: None,
+                call_id: Some("call_search".to_string()),
+                status: "completed".to_string(),
+                execution: "client".to_string(),
+                tools: Vec::new(),
+                internal_chat_message_metadata_passthrough: None,
+            },
+        ],
+        tools: vec![search].into(),
+        ..Default::default()
+    };
+    for (enabled, expected_types, tool_type) in [
+        (
+            Some(true),
+            ["function_call", "function_call_output"],
+            "function",
+        ),
+        (
+            None,
+            ["tool_search_call", "tool_search_output"],
+            "tool_search",
+        ),
+    ] {
+        let mut provider =
+            create_oss_provider_with_base_url("https://qwen.example/v1", WireApi::Responses);
+        provider.capabilities = Some(codex_model_provider_info::ModelProviderCapabilities {
+            client_tool_search_as_function: enabled,
+            ..Default::default()
+        });
+        let client = test_model_client_for_provider(
+            provider,
+            ThreadId::new(),
+            SessionSource::Cli,
+            thread_context_ids(),
+        );
+        let request = client
+            .build_responses_request(
+                &prompt,
+                &test_model_info(),
+                /*effort*/ None,
+                codex_protocol::config_types::ReasoningSummary::None,
+                /*service_tier*/ None,
+                &test_responses_metadata_for_client(
+                    &client,
+                    /*turn_id*/ None,
+                    format!("{}:0", client.state.thread_id),
+                    /*parent_thread_id*/ None,
+                    TestCodexResponsesRequestKind::Turn,
+                ),
+                /*include_internal*/ true,
+            )
+            .expect("build responses request");
+        let types = request
+            .input
+            .iter()
+            .rev()
+            .take(2)
+            .map(ResponseItem::item_type)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            types,
+            expected_types.iter().rev().copied().collect::<Vec<_>>()
+        );
+        let tools = serde_json::to_value(&request.tools).expect("tools json");
+        assert_eq!(tools[0]["type"], tool_type);
+    }
+}
+
+/// WitLex fork (D293): Qwen sends an argument typed `["array", "null"]` as a JSON string, so such a
+/// provider is given the parameter's other type (it stays optional); other unions are left alone.
+#[test]
+fn null_unions_in_tool_schemas_become_plain_types() {
+    let mut tools = serde_json::json!([{
+        "type": "namespace",
+        "name": "image_gen",
+        "tools": [{
+            "type": "function",
+            "name": "imagegen",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "referenced_image_paths": {"type": ["array", "null"], "items": {"type": "string"}},
+                    "num_last_images_to_include": {"type": ["integer", "null"]},
+                    "either": {"type": ["string", "number"]},
+                    "prompt": {"type": "string"},
+                },
+                "required": ["prompt"],
+            },
+        }],
+    }]);
+    super::plain_schema_types(&mut tools);
+    let properties = &tools[0]["tools"][0]["parameters"]["properties"];
+    assert_eq!(properties["referenced_image_paths"]["type"], "array");
+    assert_eq!(properties["num_last_images_to_include"]["type"], "integer");
+    assert_eq!(
+        properties["either"]["type"],
+        serde_json::json!(["string", "number"])
+    );
+    assert_eq!(properties["prompt"]["type"], "string");
+}
+
+/// WitLex fork (D293): witlex-api decodes zstd request bodies; Qwen itself does not.
+#[test]
+fn zstd_request_bodies_follow_the_provider_capability() {
+    for (enabled, expected) in [(Some(true), true), (Some(false), false), (None, false)] {
+        let mut provider =
+            create_oss_provider_with_base_url("https://witlex.example/v1", WireApi::Responses);
+        provider.capabilities = Some(codex_model_provider_info::ModelProviderCapabilities {
+            request_compression_zstd: enabled,
+            ..Default::default()
+        });
+        assert_eq!(super::provider_requests_zstd(&provider), expected);
+    }
+}
+
 #[derive(Default)]
 struct TagCollectorVisitor {
     tags: BTreeMap<String, String>,
@@ -3277,6 +3412,7 @@ async fn realtime_call_preserves_captured_account_binding(change: RealtimeCreden
                 event_parser: codex_api::RealtimeEventParser::V1,
                 session_mode: codex_api::RealtimeSessionMode::Conversational,
                 output_modality: codex_protocol::protocol::RealtimeOutputModality::Audio,
+                voice_settings: Default::default(),
             },
             http::HeaderMap::new(),
             Some(api_provider),
@@ -3615,6 +3751,7 @@ async fn realtime_custom_call_keeps_selected_key_for_openai_sideband(mode: Runti
                 event_parser: codex_api::RealtimeEventParser::V1,
                 session_mode: codex_api::RealtimeSessionMode::Conversational,
                 output_modality: codex_protocol::protocol::RealtimeOutputModality::Audio,
+                voice_settings: Default::default(),
             },
             http::HeaderMap::new(),
             Some(call_provider),

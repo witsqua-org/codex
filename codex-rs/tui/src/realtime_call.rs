@@ -157,6 +157,7 @@ impl Client {
             event_parser: RealtimeEventParser::FramelessBidi,
             session_mode: RealtimeSessionMode::Conversational,
             output_modality: RealtimeOutputModality::Audio,
+            voice_settings: Default::default(),
         };
         let call = RealtimeCallClient::new(transport, request.api_provider, request.api_auth)
             .create_with_session_and_headers(offer, session, headers)

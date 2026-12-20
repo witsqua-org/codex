@@ -155,6 +155,8 @@ pub fn model_info_from_slug(slug: &str) -> ModelInfo {
         code_mode_all_tools_schema: None,
         compress_skill_paths: None,
         pathless_host_skills: None,
+        image_generation_model: None,
+        persistent_reasoning_effort: None,
     }
 }
 

@@ -44,6 +44,17 @@ pub struct RealtimeSessionConfig {
     pub event_parser: RealtimeEventParser,
     pub session_mode: RealtimeSessionMode,
     pub output_modality: RealtimeOutputModality,
+    /// WitLex fork (D293): the realtime V2 voice and input transcription model, for a provider
+    /// without OpenAI's (`experimental_realtime_voice`, `experimental_realtime_transcription_model`).
+    pub voice_settings: RealtimeVoiceSettings,
+}
+
+/// WitLex fork (D293): what a realtime V2 session speaks with and transcribes the input with;
+/// unset keeps OpenAI's (`marin`, `gpt-4o-mini-transcribe`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RealtimeVoiceSettings {
+    pub voice: Option<String>,
+    pub transcription_model: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -163,7 +174,15 @@ pub(super) enum AudioFormatType {
 pub(super) struct SessionAudioOutput {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) format: Option<SessionAudioOutputFormat>,
-    pub(super) voice: RealtimeVoice,
+    pub(super) voice: SessionVoice,
+}
+
+/// WitLex fork (D293): a built-in voice, or a provider's own voice by name (Qwen's `Tina`).
+#[derive(Debug, Clone, Serialize)]
+#[serde(untagged)]
+pub(super) enum SessionVoice {
+    Builtin(RealtimeVoice),
+    Named(String),
 }
 
 #[derive(Debug, Clone, Serialize)]

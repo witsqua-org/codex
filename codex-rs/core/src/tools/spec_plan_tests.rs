@@ -4218,3 +4218,65 @@ async fn hosted_web_search_and_standalone_image_generation_follow_runtime_gates(
 
 #[path = "spec_plan_strict_third_party_tests.rs"]
 mod strict_third_party;
+
+/// WitLex fork (D293): a provider that follows only function calls keeps each deferred tool
+/// declared as a stub beside `tool_search`; other providers keep Codex's plan.
+#[tokio::test]
+async fn deferred_tools_stay_declared_as_stubs_when_tool_search_goes_as_a_function() {
+    let searchable_mcp = || ToolPlanInputs {
+        tool_runtimes: vec![mcp_runtime(
+            "searchable",
+            "mcp__searchable",
+            "lookup",
+            ToolExposure::Deferred,
+        )],
+        ..ToolPlanInputs::default()
+    };
+    let with_capability = |enabled: Option<bool>| {
+        move |turn: &mut TurnContext| {
+            update_turn_settings_for_test(turn, |settings| {
+                Arc::make_mut(&mut settings.model_info).supports_search_tool = true;
+            });
+            let mut provider_info = turn.provider.info().clone();
+            provider_info.capabilities =
+                Some(codex_model_provider_info::ModelProviderCapabilities {
+                    client_tool_search_as_function: enabled,
+                    ..Default::default()
+                });
+            update_config(turn, |config| {
+                config.model_provider = provider_info.clone();
+            });
+            turn.provider = create_model_provider(provider_info, turn.auth_manager.clone());
+        }
+    };
+
+    let stubs = probe_with(with_capability(Some(true)), searchable_mcp()).await;
+    stubs.assert_visible_contains(&["tool_search"]);
+    let ToolSpec::Namespace(namespace) = stubs.visible_spec("mcp__searchable") else {
+        panic!("expected the deferred namespace as stubs");
+    };
+    let [codex_tools::ResponsesApiNamespaceTool::Function(lookup)] = namespace.tools.as_slice()
+    else {
+        panic!("expected one stub, got {:?}", namespace.tools);
+    };
+    assert_eq!(lookup.name, "lookup");
+    assert!(
+        lookup
+            .description
+            .ends_with(crate::tools::client_tool_search::DEFERRED_STUB_NOTE),
+        "{}",
+        lookup.description
+    );
+    assert_eq!(
+        serde_json::to_value(&lookup.parameters).expect("parameters"),
+        serde_json::json!({"type": "object", "properties": {}, "additionalProperties": true})
+    );
+    assert_eq!(
+        stubs.exposure(&ToolName::namespaced("mcp__searchable", "lookup").to_string()),
+        ToolExposure::Deferred
+    );
+
+    let codex_plan = probe_with(with_capability(None), searchable_mcp()).await;
+    codex_plan.assert_visible_contains(&["tool_search"]);
+    codex_plan.assert_visible_lacks(&["mcp__searchable"]);
+}

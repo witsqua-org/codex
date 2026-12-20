@@ -84,7 +84,24 @@ pub(crate) struct ImageGenerationTool {
     gif_enabled: bool,
     exposure: ToolExposure,
     per_environment_context: bool,
+    /// WitLex fork (D293): the provider's OpenAI-compatible Images API, when it is not OpenAI's.
+    compatible_api: Option<CompatibleImagesApi>,
 }
+
+/// WitLex fork (D293): an OpenAI-compatible Images API (`capabilities.openai_compatible_images`):
+/// its model (the catalogue's `image_generation_model`) and whether an edit goes to
+/// `/images/generations` (`capabilities.image_edits_via_generations`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct CompatibleImagesApi {
+    pub(crate) model: String,
+    pub(crate) edits_via_generations: bool,
+}
+
+/// The size sent for Codex's `auto`, which such an API does not take (Qwen answers 2048x2048 or
+/// refuses).
+const COMPATIBLE_DEFAULT_SIZE: &str = "1024x1024";
+/// Qwen's edit takes at most three input pictures.
+const MAX_COMPATIBLE_EDIT_IMAGES: usize = 3;
 
 impl ImageGenerationTool {
     /// Creates an image-generation tool backed by an image API executor.
@@ -103,8 +120,78 @@ impl ImageGenerationTool {
             gif_enabled,
             exposure,
             per_environment_context,
+            compatible_api: None,
         }
     }
+
+    /// WitLex fork (D293): requests go to an OpenAI-compatible Images API in its own dialect.
+    pub(crate) fn with_compatible_api(mut self, api: Option<CompatibleImagesApi>) -> Self {
+        if api.is_some() {
+            // Such an API has no GIF output.
+            self.gif_enabled = false;
+        }
+        self.compatible_api = api;
+        self
+    }
+}
+
+/// WitLex fork (D293): Codex's request in an OpenAI-compatible Images API's dialect: its model,
+/// base64 answers, an explicit size, the prompt as written; an edit, where there is no
+/// `/images/edits`, as a generation with the input pictures as data URLs.
+fn for_compatible_api(
+    request: ImageRequest,
+    api: &CompatibleImagesApi,
+) -> Result<ImageRequest, FunctionCallError> {
+    let size = |size: Option<String>| match size.as_deref() {
+        None | Some("auto") => Some(COMPATIBLE_DEFAULT_SIZE.to_string()),
+        Some(_) => size,
+    };
+    Ok(match request {
+        ImageRequest::Generate(request) => ImageRequest::Generate(ImageGenerationRequest {
+            model: api.model.clone(),
+            quality: None,
+            size: size(request.size),
+            response_format: Some("b64_json".to_string()),
+            prompt_extend: Some(false),
+            ..request
+        }),
+        ImageRequest::Edit(request) if api.edits_via_generations => {
+            if request.images.len() > MAX_COMPATIBLE_EDIT_IMAGES {
+                return Err(FunctionCallError::RespondToModel(format!(
+                    "an edit takes at most {MAX_COMPATIBLE_EDIT_IMAGES} pictures here"
+                )));
+            }
+            let images = request
+                .images
+                .into_iter()
+                .map(|image| match image {
+                    ImageReference::Inline { image_url } => Ok(image_url),
+                    ImageReference::File { .. } => Err(FunctionCallError::RespondToModel(
+                        "this picture cannot be edited here: pass it by its path in `referenced_image_paths`"
+                            .to_string(),
+                    )),
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            ImageRequest::Generate(ImageGenerationRequest {
+                prompt: request.prompt,
+                output: None,
+                background: request.background,
+                model: api.model.clone(),
+                n: None,
+                quality: None,
+                size: size(request.size),
+                response_format: Some("b64_json".to_string()),
+                prompt_extend: Some(false),
+                image: Some(images),
+            })
+        }
+        ImageRequest::Edit(request) => ImageRequest::Edit(ImageEditRequest {
+            model: api.model.clone(),
+            quality: None,
+            size: size(request.size),
+            ..request
+        }),
+    })
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -247,6 +334,11 @@ impl ImageGenerationTool {
             input_images,
         } = request_for_call_args(&args, call.conversation_history.items(), &call.environments)
             .await?;
+        // WitLex fork (D293)
+        let request = match &self.compatible_api {
+            Some(api) => for_compatible_api(request, api)?,
+            None => request,
+        };
         call.turn_item_emitter
             .emit_started(extension_turn_item(
                 ImageGenerationItem {
@@ -599,6 +691,9 @@ async fn request_for_call_args(
                     n: None,
                     quality: Some(ImageQuality::Auto),
                     size: Some("auto".to_string()),
+                    response_format: None,
+                    prompt_extend: None,
+                    image: None,
                 }),
                 input_images,
             });

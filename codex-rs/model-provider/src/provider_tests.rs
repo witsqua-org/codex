@@ -1122,3 +1122,64 @@ fn plaintext_function_arguments_marks_unmarked_calls_only_when_the_provider_says
     provider_with_plaintext_arguments(Some(true)).normalize_completed_output_item(&mut item);
     assert_eq!(item, message);
 }
+
+fn provider_with_tool_search_as_function(enabled: Option<bool>) -> SharedModelProvider {
+    let mut info = provider_for("https://qwen.example/v1".to_string());
+    info.capabilities = Some(codex_model_provider_info::ModelProviderCapabilities {
+        client_tool_search_as_function: enabled,
+        plaintext_function_arguments: Some(true),
+        ..Default::default()
+    });
+    create_model_provider(info, /*auth_manager*/ None)
+}
+
+fn tool_search_function_call(arguments: &str) -> ResponseItem {
+    ResponseItem::FunctionCall {
+        encrypted_content: None,
+        status: Some("completed".to_string()),
+        id: Some(codex_protocol::ResponseItemId::from_server(
+            "fc_1".to_string(),
+        )),
+        name: "tool_search".to_string(),
+        namespace: None,
+        arguments: arguments.to_string(),
+        encrypted_function_args: None,
+        call_id: "call_search".to_string(),
+        internal_chat_message_metadata_passthrough: None,
+    }
+}
+
+/// WitLex fork (D293): the provider's function call named `tool_search` is Codex's client search.
+#[test]
+fn a_tool_search_function_call_becomes_codex_s_search_call_when_the_provider_says_so() {
+    let mut item = tool_search_function_call(r#"{"query":"browser tab","limit":3}"#);
+    provider_with_tool_search_as_function(Some(true)).normalize_completed_output_item(&mut item);
+    assert_eq!(
+        item,
+        ResponseItem::ToolSearchCall {
+            encrypted_content: None,
+            id: Some(codex_protocol::ResponseItemId::from_server(
+                "fc_1".to_string()
+            )),
+            call_id: Some("call_search".to_string()),
+            status: Some("completed".to_string()),
+            execution: "client".to_string(),
+            arguments: serde_json::json!({"query": "browser tab", "limit": 3}),
+            internal_chat_message_metadata_passthrough: None,
+        }
+    );
+
+    // Arguments that are not JSON stay a function call (the search answers with the parse error).
+    let mut item = tool_search_function_call("query=browser");
+    provider_with_tool_search_as_function(Some(true)).normalize_completed_output_item(&mut item);
+    assert!(matches!(item, ResponseItem::FunctionCall { .. }));
+
+    // Off or unset: the function call stays (and is marked as plain text as before).
+    for enabled in [None, Some(false)] {
+        let mut item = tool_search_function_call(r#"{"query":"x"}"#);
+        provider_with_tool_search_as_function(enabled).normalize_completed_output_item(&mut item);
+        assert!(
+            matches!(item, ResponseItem::FunctionCall { ref name, .. } if name == "tool_search")
+        );
+    }
+}

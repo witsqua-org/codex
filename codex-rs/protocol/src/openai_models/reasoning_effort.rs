@@ -34,7 +34,12 @@ impl ModelInfo {
                 })
                 .unwrap_or(ReasoningEffort::Medium),
             // Keep "persistent" in local settings; the Responses API calls it "disabled".
-            ReasoningEffort::Persistent => ReasoningEffort::Custom("disabled".to_string()),
+            // WitLex fork (D293): unless the catalogue names the provider's own effort for it.
+            ReasoningEffort::Persistent => self
+                .persistent_reasoning_effort
+                .clone()
+                .filter(|effort| *effort != ReasoningEffort::Persistent)
+                .unwrap_or_else(|| ReasoningEffort::Custom("disabled".to_string())),
             effort => effort,
         }
     }

@@ -15,6 +15,7 @@ use crate::endpoint::realtime_websocket::protocol::RealtimeOutboundMessage;
 use crate::endpoint::realtime_websocket::protocol::RealtimeOutputModality;
 use crate::endpoint::realtime_websocket::protocol::RealtimeSessionConfig;
 use crate::endpoint::realtime_websocket::protocol::RealtimeSessionMode;
+use crate::endpoint::realtime_websocket::protocol::RealtimeVoiceSettings;
 use crate::endpoint::realtime_websocket::protocol::RealtimeWireAdapter;
 use codex_protocol::protocol::ConversationTextParams;
 use codex_protocol::protocol::ConversationTextRole;
@@ -117,6 +118,7 @@ pub(super) fn session_update_message(
     session_mode: RealtimeSessionMode,
     output_modality: RealtimeOutputModality,
     delegation_ack_filler: Option<bool>,
+    voice_settings: &RealtimeVoiceSettings,
 ) -> RealtimeOutboundMessage {
     let session_mode = normalized_session_mode(wire_adapter, session_mode);
     match wire_adapter {
@@ -127,7 +129,12 @@ pub(super) fn session_update_message(
             frameless_session_update_message(instructions, initial_items, delegation_ack_filler)
         }
         RealtimeWireAdapter::RealtimeV2 => RealtimeOutboundMessage::SessionUpdate {
-            session: v2_session_update_session(instructions, session_mode, output_modality),
+            session: v2_session_update_session(
+                instructions,
+                session_mode,
+                output_modality,
+                voice_settings,
+            ),
         },
     }
 }
@@ -141,6 +148,7 @@ pub fn session_update_session_json(config: RealtimeSessionConfig) -> JsonResult<
                     config.instructions,
                     config.session_mode,
                     config.output_modality,
+                    &config.voice_settings,
                 ),
                 RealtimeWireAdapter::FramelessBidi => unreachable!(),
             };

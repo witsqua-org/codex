@@ -41,6 +41,34 @@ pub struct ModelProviderCapabilities {
     /// prompt. When true, such a usage is counted but does not set the context measurement that
     /// drives auto-compaction. Defaults to false.
     pub usage_sums_response_steps: Option<bool>,
+    /// WitLex fork (D293): the provider has no `tool_search` tool type nor its items (Qwen accepts
+    /// and silently drops them) but follows ordinary function calls. When true, the request copy
+    /// advertises `tool_search` as a function, sends each `tool_search_call` / `tool_search_output`
+    /// as `function_call` / `function_call_output` (the output: the loaded tools' full schemas as
+    /// JSON text), keeps every deferred tool declared as a stub (its name, first sentence and an
+    /// open parameter object) and takes a function call named `tool_search` as Codex's
+    /// client-executed search. The recorded history keeps Codex's items. Defaults to false.
+    pub client_tool_search_as_function: Option<bool>,
+    /// WitLex fork (D293): the provider serves an OpenAI-compatible Images API at
+    /// `<base_url>/images/generations` (Qwen's `qwen-image` models) that sends URLs unless asked
+    /// for base64, takes no `auto` size and rewrites prompts unless told not to. When true, the
+    /// image generation tool is offered without an OpenAI sign-in once the model catalogue names
+    /// an `image_generation_model`, and its requests ask for `response_format: "b64_json"`, an
+    /// explicit size (1024x1024 for `auto`) and `prompt_extend: false`. Defaults to false.
+    pub openai_compatible_images: Option<bool>,
+    /// WitLex fork (D293): the provider has no `/images/edits`; an edit goes to
+    /// `/images/generations` with its input pictures as `image` data URLs (at most 3).
+    /// Defaults to false.
+    pub image_edits_via_generations: Option<bool>,
+    /// WitLex fork (D293): the provider decodes `Content-Encoding: zstd` request bodies
+    /// (witlex-api; Qwen itself refuses them). When true, Responses requests are sent
+    /// zstd-compressed whatever the sign-in. Defaults to false.
+    pub request_compression_zstd: Option<bool>,
+    /// WitLex fork (D293): the provider sends an argument whose schema type is a union with null
+    /// (`"type": ["array", "null"]`, schemars' `Option<T>`) as a JSON string (Qwen: `"[\"/a.png\"]"`,
+    /// `"1"`), which the tool then refuses. When true, the request copy gives such a parameter its
+    /// one other type; it stays optional. Defaults to false.
+    pub plain_tool_schema_types: Option<bool>,
     /// A trusted host can opt its Codex endpoint into tool search on a catalog miss.
     #[serde(skip)]
     #[schemars(skip)]

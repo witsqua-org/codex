@@ -469,6 +469,12 @@ pub struct ConfigToml {
     /// Experimental / do not use. Selects the realtime websocket model/snapshot
     /// used for the `Op::RealtimeConversation` connection.
     pub experimental_realtime_ws_model: Option<String>,
+    /// WitLex fork (D293): the realtime V2 session's voice, for a provider that has its own
+    /// voices (Qwen's `Tina`); unset keeps OpenAI's `marin`.
+    pub experimental_realtime_voice: Option<String>,
+    /// WitLex fork (D293): the realtime V2 session's input transcription model, for a provider
+    /// that has its own; unset keeps OpenAI's `gpt-4o-mini-transcribe`.
+    pub experimental_realtime_transcription_model: Option<String>,
     /// Experimental / do not use. Realtime websocket session selection.
     /// `version` controls v1/v2 and `type` controls conversational/transcription.
     #[serde(default)]

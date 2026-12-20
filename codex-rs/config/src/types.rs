@@ -83,6 +83,12 @@ pub struct ImageGenerationSettings {
     pub gif_enabled: bool,
     pub per_environment_context: bool,
     pub deferred: bool,
+    /// WitLex fork (D293): the Images API model of a provider with
+    /// `capabilities.openai_compatible_images` (the model catalogue's `image_generation_model`);
+    /// the tool is offered for such a provider without an OpenAI sign-in.
+    pub compatible_images_model: Option<String>,
+    /// WitLex fork (D293): `capabilities.image_edits_via_generations`.
+    pub image_edits_via_generations: bool,
 }
 
 impl ImageGenerationSettings {

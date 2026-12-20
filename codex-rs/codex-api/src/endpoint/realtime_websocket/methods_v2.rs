@@ -11,6 +11,7 @@ use crate::endpoint::realtime_websocket::protocol::RealtimeOutboundMessage;
 use crate::endpoint::realtime_websocket::protocol::RealtimeOutputModality;
 use crate::endpoint::realtime_websocket::protocol::RealtimeSessionMode;
 use crate::endpoint::realtime_websocket::protocol::RealtimeVoice;
+use crate::endpoint::realtime_websocket::protocol::RealtimeVoiceSettings;
 use crate::endpoint::realtime_websocket::protocol::SessionAudio;
 use crate::endpoint::realtime_websocket::protocol::SessionAudioFormat;
 use crate::endpoint::realtime_websocket::protocol::SessionAudioInput;
@@ -23,6 +24,7 @@ use crate::endpoint::realtime_websocket::protocol::SessionToolType;
 use crate::endpoint::realtime_websocket::protocol::SessionTurnDetection;
 use crate::endpoint::realtime_websocket::protocol::SessionType;
 use crate::endpoint::realtime_websocket::protocol::SessionUpdateSession;
+use crate::endpoint::realtime_websocket::protocol::SessionVoice;
 use crate::endpoint::realtime_websocket::protocol::TurnDetectionType;
 use codex_protocol::protocol::ConversationTextRole;
 use serde_json::json;
@@ -76,7 +78,17 @@ pub(super) fn session_update_session(
     instructions: String,
     session_mode: RealtimeSessionMode,
     output_modality: RealtimeOutputModality,
+    voice_settings: &RealtimeVoiceSettings,
 ) -> SessionUpdateSession {
+    // WitLex fork (D293): a provider's own voice and transcription model when configured.
+    let transcription_model = voice_settings
+        .transcription_model
+        .clone()
+        .unwrap_or_else(|| REALTIME_V2_INPUT_TRANSCRIPTION_MODEL.to_string());
+    let voice = voice_settings.voice.clone().map_or(
+        SessionVoice::Builtin(RealtimeVoice::Marin),
+        SessionVoice::Named,
+    );
     match session_mode {
         RealtimeSessionMode::Conversational => SessionUpdateSession {
             id: None,
@@ -94,7 +106,7 @@ pub(super) fn session_update_session(
                         r#type: NoiseReductionType::NearField,
                     }),
                     transcription: Some(SessionInputAudioTranscription {
-                        model: REALTIME_V2_INPUT_TRANSCRIPTION_MODEL.to_string(),
+                        model: transcription_model,
                     }),
                     turn_detection: Some(SessionTurnDetection {
                         r#type: TurnDetectionType::ServerVad,
@@ -108,7 +120,7 @@ pub(super) fn session_update_session(
                         r#type: AudioFormatType::AudioPcm,
                         rate: REALTIME_AUDIO_SAMPLE_RATE,
                     }),
-                    voice: RealtimeVoice::Marin,
+                    voice,
                 }),
             },
             tools: Some(vec![
@@ -155,7 +167,7 @@ pub(super) fn session_update_session(
                     },
                     noise_reduction: None,
                     transcription: Some(SessionInputAudioTranscription {
-                        model: REALTIME_V2_INPUT_TRANSCRIPTION_MODEL.to_string(),
+                        model: transcription_model,
                     }),
                     turn_detection: None,
                 },

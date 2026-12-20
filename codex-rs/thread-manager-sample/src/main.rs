@@ -386,6 +386,8 @@ async fn new_config(
         experimental_realtime_ws_base_url: None,
         experimental_realtime_webrtc_call_base_url: None,
         experimental_realtime_ws_model: None,
+        experimental_realtime_voice: None,
+        experimental_realtime_transcription_model: None,
         realtime: RealtimeConfig::default(),
         experimental_realtime_ws_backend_prompt: None,
         experimental_realtime_ws_startup_context: None,

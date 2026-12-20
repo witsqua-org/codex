@@ -1399,6 +1399,14 @@ impl ModelClient {
         {
             input.retain(|item| !is_web_search_call_without_url(item));
         }
+        // WitLex fork (D293): tool_search as a function call for a provider without its items.
+        let tool_search_as_function =
+            crate::tools::client_tool_search::client_tool_search_as_function(
+                self.state.provider.info(),
+            );
+        if tool_search_as_function {
+            crate::tools::client_tool_search::input_for_request(&mut input);
+        }
         let is_openai = self.state.provider.info().is_openai();
         let request_ids = self.state.context_ids.request_ids(self.state.thread_id);
         let mut prefix = Vec::new();
@@ -1427,6 +1435,22 @@ impl ModelClient {
             replay_tool
                 .map(|declaration| guardian_replay_tools(declaration, input.iter()))
                 .transpose()?
+        } else if tool_search_as_function || provider_needs_plain_schema_types(&self.state.provider)
+        {
+            // WitLex fork (D293): the request copy's tools in the provider's terms.
+            let tools = if tool_search_as_function {
+                crate::tools::client_tool_search::tools_for_request(&prompt.tools)
+            } else {
+                prompt.tools.to_vec()
+            };
+            let mut tools = serde_json::to_value(tools)?;
+            if provider_needs_plain_schema_types(&self.state.provider) {
+                plain_schema_types(&mut tools);
+            }
+            Some(
+                Arc::<serde_json::value::RawValue>::from(serde_json::value::to_raw_value(&tools)?)
+                    .into(),
+            )
         } else {
             Some(create_tools_raw_json_for_responses_api(&prompt.tools)?.into())
         };
@@ -2266,8 +2290,49 @@ impl ModelClientSession {
     }
 }
 
+/// WitLex fork (D293): whether the provider stringifies arguments typed as a union with null
+/// (`capabilities.plain_tool_schema_types`).
+fn provider_needs_plain_schema_types(provider: &SharedModelProvider) -> bool {
+    provider
+        .info()
+        .capabilities
+        .and_then(|capabilities| capabilities.plain_tool_schema_types)
+        .unwrap_or(false)
+}
+
+/// WitLex fork (D293): every `"type": [T, "null"]` in the tools' schemas becomes `"type": T` (a
+/// parameter so typed is never required, so it stays optional); other unions are left as they are.
+fn plain_schema_types(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::Object(object) => {
+            if let Some(serde_json::Value::Array(types)) = object.get("type")
+                && types.len() == 2
+                && types.iter().any(|t| t.as_str() == Some("null"))
+                && let Some(other) = types.iter().find(|t| t.as_str() != Some("null")).cloned()
+            {
+                object.insert("type".to_string(), other);
+            }
+            object.values_mut().for_each(plain_schema_types);
+        }
+        serde_json::Value::Array(items) => items.iter_mut().for_each(plain_schema_types),
+        _ => {}
+    }
+}
+
+/// WitLex fork (D293): whether the provider takes zstd-compressed request bodies
+/// (`capabilities.request_compression_zstd`).
+fn provider_requests_zstd(info: &ModelProviderInfo) -> bool {
+    info.capabilities
+        .and_then(|capabilities| capabilities.request_compression_zstd)
+        .unwrap_or(false)
+}
+
 impl ResponsesHttpExecutor<'_> {
     fn responses_request_compression(&self, auth: Option<&CodexAuth>) -> Compression {
+        // WitLex fork (D293): a provider that decodes zstd bodies says so (witlex-api).
+        if provider_requests_zstd(self.client.state.provider.info()) {
+            return Compression::Zstd;
+        }
         if self.client.state.enable_request_compression
             && auth.is_some_and(CodexAuth::uses_codex_backend)
             && self.client.state.provider.info().is_openai()

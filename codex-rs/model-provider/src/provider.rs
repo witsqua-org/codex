@@ -503,7 +503,11 @@ fn insufficient_quota_as_rate_limit(error: &ApiError) -> Option<CodexErr> {
     }
     let body = serde_json::from_str::<serde_json::Value>(body.as_deref()?).ok()?;
     let provider_error = body.get("error")?;
-    let names = |field: &str| provider_error.get(field).and_then(serde_json::Value::as_str);
+    let names = |field: &str| {
+        provider_error
+            .get(field)
+            .and_then(serde_json::Value::as_str)
+    };
     if names("code") != Some("insufficient_quota") && names("type") != Some("insufficient_quota") {
         return None;
     }
@@ -653,6 +657,37 @@ impl ModelProvider for ConfiguredModelProvider {
     }
 
     fn normalize_completed_output_item(&self, item: &mut ResponseItem) {
+        // WitLex fork (D293): a provider that takes `tool_search` as a function (it drops Codex's
+        // search items) answers with a function call of that name: record it as Codex's client
+        // search call, so its output pairs with it and the history keeps Codex's items.
+        if self
+            .info
+            .capabilities
+            .and_then(|capabilities| capabilities.client_tool_search_as_function)
+            .unwrap_or(false)
+            && let ResponseItem::FunctionCall {
+                id,
+                status,
+                name,
+                namespace: None,
+                arguments,
+                call_id,
+                ..
+            } = item
+            && name == "tool_search"
+            && let Ok(arguments) = serde_json::from_str::<serde_json::Value>(arguments)
+        {
+            *item = ResponseItem::ToolSearchCall {
+                encrypted_content: None,
+                id: id.take(),
+                call_id: Some(std::mem::take(call_id)),
+                status: status.take(),
+                execution: "client".to_string(),
+                arguments,
+                internal_chat_message_metadata_passthrough: None,
+            };
+            return;
+        }
         // WitLex (D217): a provider that never encrypts tool arguments opts in; a call that already
         // carries the marker is left as it came.
         if self

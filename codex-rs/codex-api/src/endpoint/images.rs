@@ -265,6 +265,9 @@ mod tests {
                     n: None,
                     quality: Some(ImageQuality::Medium),
                     size: Some("1024x1536".to_string()),
+                    response_format: None,
+                    prompt_extend: None,
+                    image: None,
                 },
                 HeaderMap::new(),
             )
@@ -323,6 +326,9 @@ mod tests {
                     n: None,
                     quality: None,
                     size: None,
+                    response_format: None,
+                    prompt_extend: None,
+                    image: None,
                 },
                 HeaderMap::new(),
             )
@@ -436,6 +442,9 @@ mod tests {
                     n: None,
                     quality: None,
                     size: None,
+                    response_format: None,
+                    prompt_extend: None,
+                    image: None,
                 },
                 HeaderMap::new(),
             )

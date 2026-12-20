@@ -29,10 +29,12 @@ use pretty_assertions::assert_eq;
 use sha2::Digest;
 use sha2::Sha256;
 
+use super::CompatibleImagesApi;
 use super::GeneratedImageOutput;
 use super::ImageRequest;
 use super::ImagegenArgs;
 use super::PreparedImageRequest;
+use super::for_compatible_api;
 use super::imagegen_tool_spec;
 use super::request_for_call_args;
 use super::usage_limit_failure;
@@ -274,6 +276,9 @@ async fn omitted_references_generate_with_fixed_defaults() {
                 n: None,
                 quality: Some(ImageQuality::Auto),
                 size: Some("auto".to_string()),
+                response_format: None,
+                prompt_extend: None,
+                image: None,
             }),
             input_images: Vec::new(),
         }
@@ -681,4 +686,97 @@ fn function_payload() -> ToolPayload {
     ToolPayload::Function {
         arguments: "{}".to_string(),
     }
+}
+
+/// WitLex fork (D293): Qwen's OpenAI-compatible Images API: its model, base64, an explicit size,
+/// the prompt as written; edits as a generation with the pictures as data URLs (at most 3).
+#[test]
+fn compatible_api_requests_use_the_catalogue_model_and_its_dialect() {
+    let api = CompatibleImagesApi {
+        model: "qwen-image-3.0".to_string(),
+        edits_via_generations: true,
+    };
+    let generate = ImageRequest::Generate(ImageGenerationRequest {
+        output: None,
+        prompt: "paint a moonlit lake".to_string(),
+        background: Some(ImageBackground::Opaque),
+        model: "gpt-image-2".to_string(),
+        n: None,
+        quality: Some(ImageQuality::Auto),
+        size: Some("auto".to_string()),
+        response_format: None,
+        prompt_extend: None,
+        image: None,
+    });
+    let expected = ImageGenerationRequest {
+        output: None,
+        prompt: "paint a moonlit lake".to_string(),
+        background: Some(ImageBackground::Opaque),
+        model: "qwen-image-3.0".to_string(),
+        n: None,
+        quality: None,
+        size: Some("1024x1024".to_string()),
+        response_format: Some("b64_json".to_string()),
+        prompt_extend: Some(false),
+        image: None,
+    };
+    assert_eq!(
+        for_compatible_api(generate, &api).expect("generation"),
+        ImageRequest::Generate(expected.clone())
+    );
+
+    let edit = |images: Vec<ImageReference>| {
+        ImageRequest::Edit(ImageEditRequest {
+            images,
+            prompt: "paint a moonlit lake".to_string(),
+            output: None,
+            background: Some(ImageBackground::Opaque),
+            model: "gpt-image-2".to_string(),
+            n: None,
+            quality: Some(ImageQuality::Auto),
+            size: Some("auto".to_string()),
+        })
+    };
+    let inline = |n: usize| ImageReference::Inline {
+        image_url: format!("data:image/png;base64,{n}"),
+    };
+    assert_eq!(
+        for_compatible_api(edit(vec![inline(1), inline(2)]), &api).expect("edit"),
+        ImageRequest::Generate(ImageGenerationRequest {
+            image: Some(vec![
+                "data:image/png;base64,1".to_string(),
+                "data:image/png;base64,2".to_string(),
+            ]),
+            ..expected
+        })
+    );
+    assert!(for_compatible_api(edit((0..4).map(inline).collect()), &api).is_err());
+    assert!(
+        for_compatible_api(
+            edit(vec![ImageReference::File {
+                file_id: "file-1".to_string()
+            }]),
+            &api
+        )
+        .is_err()
+    );
+
+    // A provider with /images/edits keeps the edit call in the same dialect.
+    let with_edits = CompatibleImagesApi {
+        edits_via_generations: false,
+        ..api
+    };
+    let ImageRequest::Edit(request) =
+        for_compatible_api(edit(vec![inline(1)]), &with_edits).expect("edit")
+    else {
+        panic!("expected an edit request");
+    };
+    assert_eq!(
+        (
+            request.model.as_str(),
+            request.size.as_deref(),
+            request.quality
+        ),
+        ("qwen-image-3.0", Some("1024x1024"), None)
+    );
 }

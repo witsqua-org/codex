@@ -13,6 +13,7 @@ use crate::endpoint::realtime_websocket::protocol::SessionAudioInput;
 use crate::endpoint::realtime_websocket::protocol::SessionAudioOutput;
 use crate::endpoint::realtime_websocket::protocol::SessionType;
 use crate::endpoint::realtime_websocket::protocol::SessionUpdateSession;
+use crate::endpoint::realtime_websocket::protocol::SessionVoice;
 use codex_protocol::protocol::ConversationTextRole;
 
 pub(super) fn conversation_item_create_message(
@@ -67,7 +68,7 @@ pub(super) fn session_update_session(instructions: String) -> SessionUpdateSessi
             },
             output: Some(SessionAudioOutput {
                 format: None,
-                voice: RealtimeVoice::Cove,
+                voice: SessionVoice::Builtin(RealtimeVoice::Cove),
             }),
         },
         tools: None,

@@ -109,6 +109,8 @@ fn test_model_info(
         code_mode_all_tools_schema: None,
         compress_skill_paths: None,
         pathless_host_skills: None,
+        image_generation_model: None,
+        persistent_reasoning_effort: None,
         priority: 1,
         additional_speed_tiers: Vec::new(),
         service_tiers,

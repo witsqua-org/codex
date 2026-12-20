@@ -1,0 +1,210 @@
+//! WitLex fork (D293): Codex's client-executed `tool_search` for a provider that only follows
+//! ordinary function calls (`capabilities.client_tool_search_as_function`).
+//!
+//! Qwen's Responses API accepts a `{"type":"tool_search"}` tool and `tool_search_call` /
+//! `tool_search_output` items with 200 but drops them silently, ignores `defer_loading`, and
+//! calls a name it was never given unreliably. So, for such a provider, only the request copy
+//! changes: `tool_search` goes as a function, its calls and outputs as `function_call` /
+//! `function_call_output` (the output: the loaded tools' full schemas as JSON text, named
+//! `<namespace>__<tool>`), and every deferred tool stays declared as a stub — its name, first
+//! sentence and an open parameter object — so the tool list, and with it the prompt cache, is the
+//! same before and after a search. The recorded history keeps Codex's items; the provider's
+//! function call named `tool_search` becomes Codex's `tool_search_call` as it arrives
+//! (`codex-model-provider`'s `normalize_completed_output_item`).
+
+use codex_model_provider_info::ModelProviderInfo;
+use codex_protocol::models::FunctionCallOutputPayload;
+use codex_protocol::models::ResponseItem;
+use codex_tools::JsonSchema;
+use codex_tools::ResponsesApiNamespace;
+use codex_tools::ResponsesApiNamespaceTool;
+use codex_tools::ResponsesApiTool;
+use codex_tools::TOOL_SEARCH_TOOL_NAME;
+use codex_tools::ToolSpec;
+use serde_json::Value;
+use std::collections::BTreeMap;
+
+/// What a stub's description says after the tool's first sentence.
+pub(crate) const DEFERRED_STUB_NOTE: &str =
+    "Deferred: call tool_search to load its full description and parameters before the first use.";
+
+/// Whether the provider takes `tool_search` as a function (`capabilities.client_tool_search_as_function`).
+pub(crate) fn client_tool_search_as_function(info: &ModelProviderInfo) -> bool {
+    info.capabilities
+        .and_then(|capabilities| capabilities.client_tool_search_as_function)
+        .unwrap_or(false)
+}
+
+/// The request copy's tools: `tool_search` as an ordinary function with its own description and
+/// parameters; every other tool as it is.
+pub(crate) fn tools_for_request(tools: &[ToolSpec]) -> Vec<ToolSpec> {
+    tools
+        .iter()
+        .map(|tool| match tool {
+            ToolSpec::ToolSearch {
+                description,
+                parameters,
+                ..
+            } => ToolSpec::Function(ResponsesApiTool {
+                name: TOOL_SEARCH_TOOL_NAME.to_string(),
+                description: description.clone(),
+                strict: false,
+                defer_loading: None,
+                parameters: parameters.clone(),
+                output_schema: None,
+            }),
+            tool => tool.clone(),
+        })
+        .collect()
+}
+
+/// The request copy's input: each client-executed search call and output as a function call and
+/// its output. Server-executed ones (never produced for such a provider) are left as they are.
+pub(crate) fn input_for_request(input: &mut [ResponseItem]) {
+    for item in input.iter_mut() {
+        let replacement = match item {
+            ResponseItem::ToolSearchCall {
+                id,
+                call_id: Some(call_id),
+                status,
+                execution,
+                arguments,
+                ..
+            } if execution == "client" => ResponseItem::FunctionCall {
+                encrypted_content: None,
+                status: status.clone(),
+                id: id.clone(),
+                name: TOOL_SEARCH_TOOL_NAME.to_string(),
+                namespace: None,
+                arguments: match arguments {
+                    Value::String(raw) => raw.clone(),
+                    arguments => arguments.to_string(),
+                },
+                encrypted_function_args: None,
+                call_id: call_id.clone(),
+                internal_chat_message_metadata_passthrough: None,
+            },
+            ResponseItem::ToolSearchOutput {
+                id,
+                call_id: Some(call_id),
+                execution,
+                tools,
+                ..
+            } if execution == "client" => ResponseItem::FunctionCallOutput {
+                id: id.clone(),
+                call_id: Some(call_id.clone()),
+                name: None,
+                namespace: None,
+                output: FunctionCallOutputPayload::from_text(loaded_tools_text(tools)),
+                internal_chat_message_metadata_passthrough: None,
+            },
+            _ => continue,
+        };
+        *item = replacement;
+    }
+}
+
+/// A search's loaded tools as the JSON text the model reads: `{"tools":[…]}` of flat functions, a
+/// namespace's tools named `<namespace>__<tool>` (the stub the model then calls is `<tool>` in that
+/// namespace).
+pub(crate) fn loaded_tools_text(tools: &[Value]) -> String {
+    let mut flat = Vec::new();
+    for tool in tools {
+        let is_namespace = tool.get("type").and_then(Value::as_str) == Some("namespace");
+        match (is_namespace, tool.get("name").and_then(Value::as_str)) {
+            (true, Some(namespace)) => {
+                for member in tool
+                    .get("tools")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                {
+                    let mut member = member.clone();
+                    if let Some(object) = member.as_object_mut()
+                        && let Some(name) = object.get("name").and_then(Value::as_str)
+                    {
+                        let name = format!("{namespace}__{name}");
+                        object.insert("name".to_string(), Value::String(name));
+                        object.remove("defer_loading");
+                    }
+                    flat.push(member);
+                }
+            }
+            _ => {
+                let mut tool = tool.clone();
+                if let Some(object) = tool.as_object_mut() {
+                    object.remove("defer_loading");
+                }
+                flat.push(tool);
+            }
+        }
+    }
+    serde_json::json!({ "tools": flat }).to_string()
+}
+
+/// The stub a deferred tool is declared as: its name, its description's first sentence and the
+/// note, and an open parameter object. A namespace keeps its name and description; a freeform
+/// member, which has no parameters to open, is left out.
+pub(crate) fn deferred_stub(spec: &ToolSpec) -> Option<ToolSpec> {
+    match spec {
+        ToolSpec::Function(tool) => Some(ToolSpec::Function(stub_function(tool))),
+        ToolSpec::Namespace(namespace) => {
+            let tools = namespace
+                .tools
+                .iter()
+                .filter_map(|tool| match tool {
+                    ResponsesApiNamespaceTool::Function(tool) => {
+                        Some(ResponsesApiNamespaceTool::Function(stub_function(tool)))
+                    }
+                    ResponsesApiNamespaceTool::Custom(_) => None,
+                })
+                .collect::<Vec<_>>();
+            (!tools.is_empty()).then(|| {
+                ToolSpec::Namespace(ResponsesApiNamespace {
+                    name: namespace.name.clone(),
+                    description: namespace.description.clone(),
+                    tools,
+                })
+            })
+        }
+        ToolSpec::ToolSearch { .. } | ToolSpec::WebSearch { .. } | ToolSpec::Freeform(_) => None,
+    }
+}
+
+fn stub_function(tool: &ResponsesApiTool) -> ResponsesApiTool {
+    let first = first_sentence(&tool.description);
+    ResponsesApiTool {
+        name: tool.name.clone(),
+        description: if first.is_empty() {
+            DEFERRED_STUB_NOTE.to_string()
+        } else {
+            format!("{first} {DEFERRED_STUB_NOTE}")
+        },
+        strict: false,
+        defer_loading: None,
+        parameters: JsonSchema::object(BTreeMap::new(), None, Some(true.into())),
+        output_schema: None,
+    }
+}
+
+/// The description up to its first sentence's end (a period before whitespace) or its first line
+/// break, whichever comes first.
+pub(crate) fn first_sentence(description: &str) -> &str {
+    let text = description.trim_start();
+    let line_end = text.find('\n').unwrap_or(text.len());
+    let sentence_end = text
+        .char_indices()
+        .find(|(index, ch)| {
+            *ch == '.'
+                && text[index + 1..]
+                    .chars()
+                    .next()
+                    .is_none_or(char::is_whitespace)
+        })
+        .map_or(text.len(), |(index, _)| index + 1);
+    text[..line_end.min(sentence_end)].trim_end()
+}
+
+#[cfg(test)]
+#[path = "client_tool_search_tests.rs"]
+mod tests;

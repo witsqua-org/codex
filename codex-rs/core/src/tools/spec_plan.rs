@@ -886,8 +886,29 @@ fn build_model_visible_specs(
                         && tool.runtime.search_info().is_some()
                 })
         });
+    // WitLex fork (D293): a provider that drops `defer_loading` and calls undeclared names badly
+    // keeps each tool `tool_search` can load declared as a stub, in the registry's order.
+    let declare_deferred_stubs = crate::tools::client_tool_search::client_tool_search_as_function(
+        turn_context.provider.info(),
+    ) && effective_tool_mode(turn_context, model_info)
+        == ToolMode::Direct
+        && registry
+            .registered_tool(&ToolName::plain(TOOL_SEARCH_TOOL_NAME))
+            .is_some_and(|tool| {
+                is_directly_visible(turn_context, model_info, tool)
+                    && matches!(tool.spec().as_ref(), ToolSpec::ToolSearch { .. })
+            });
     for tool in registry.entries() {
         let tool_name = tool.runtime.tool_name();
+        if declare_deferred_stubs
+            && tool.exposure.is_deferred()
+            && tool.runtime.search_info().is_some()
+        {
+            if let Some(stub) = crate::tools::client_tool_search::deferred_stub(&tool.spec()) {
+                specs.push(stub);
+            }
+            continue;
+        }
         let is_required_model_search = needs_model_search
             && tool_name == ToolName::plain(TOOL_SEARCH_TOOL_NAME)
             && tool.exposure.is_direct()
@@ -1112,6 +1133,16 @@ fn image_generation_available(turn_context: &TurnContext, model_info: &ModelInfo
     }
 
     let provider = turn_context.provider.info();
+    // WitLex fork (D293): an OpenAI-compatible Images API with a model in the catalogue needs no
+    // OpenAI sign-in.
+    if provider
+        .capabilities
+        .and_then(|capabilities| capabilities.openai_compatible_images)
+        .unwrap_or(false)
+        && model_info.image_generation_model.is_some()
+    {
+        return true;
+    }
     provider.uses_openai_actor_authorization()
         || (provider.requires_openai_auth
             && turn_context

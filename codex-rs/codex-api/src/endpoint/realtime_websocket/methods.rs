@@ -17,6 +17,7 @@ use crate::endpoint::realtime_websocket::protocol::RealtimeOutputModality;
 use crate::endpoint::realtime_websocket::protocol::RealtimeSessionConfig;
 use crate::endpoint::realtime_websocket::protocol::RealtimeSessionMode;
 use crate::endpoint::realtime_websocket::protocol::RealtimeTranscriptEntry;
+use crate::endpoint::realtime_websocket::protocol::RealtimeVoiceSettings;
 use crate::endpoint::realtime_websocket::protocol::parse_realtime_event;
 use crate::error::ApiError;
 use crate::provider::Provider;
@@ -439,6 +440,7 @@ impl RealtimeWebsocketWriter {
         session_mode: RealtimeSessionMode,
         output_modality: RealtimeOutputModality,
         delegation_ack_filler: Option<bool>,
+        voice_settings: &RealtimeVoiceSettings,
     ) -> Result<(), ApiError> {
         let session_mode = normalized_session_mode(self.event_parser, session_mode);
         let message = session_update_message(
@@ -448,6 +450,7 @@ impl RealtimeWebsocketWriter {
             session_mode,
             output_modality,
             delegation_ack_filler,
+            voice_settings,
         );
         self.send_json(&message).await
     }
@@ -1154,6 +1157,7 @@ impl RealtimeWebsocketClient {
                     config.session_mode,
                     config.output_modality,
                     config.delegation_ack_filler,
+                    &config.voice_settings,
                 )
                 .await?;
         }
@@ -2602,6 +2606,7 @@ mod tests {
                     event_parser: RealtimeEventParser::V1,
                     session_mode: RealtimeSessionMode::Conversational,
                     output_modality: RealtimeOutputModality::Audio,
+                    voice_settings: Default::default(),
                 },
                 HeaderMap::new(),
                 HeaderMap::new(),
@@ -2944,6 +2949,7 @@ mod tests {
                     event_parser: RealtimeEventParser::RealtimeV2,
                     session_mode: RealtimeSessionMode::Conversational,
                     output_modality: RealtimeOutputModality::Audio,
+                    voice_settings: Default::default(),
                 },
                 HeaderMap::new(),
                 HeaderMap::new(),
@@ -3070,6 +3076,7 @@ mod tests {
                     event_parser: RealtimeEventParser::RealtimeV2,
                     session_mode: RealtimeSessionMode::Transcription,
                     output_modality: RealtimeOutputModality::Audio,
+                    voice_settings: Default::default(),
                 },
                 HeaderMap::new(),
                 HeaderMap::new(),
@@ -3175,6 +3182,7 @@ mod tests {
                     event_parser: RealtimeEventParser::V1,
                     session_mode: RealtimeSessionMode::Transcription,
                     output_modality: RealtimeOutputModality::Audio,
+                    voice_settings: Default::default(),
                 },
                 HeaderMap::new(),
                 HeaderMap::new(),
@@ -3266,6 +3274,7 @@ mod tests {
                     event_parser: RealtimeEventParser::V1,
                     session_mode: RealtimeSessionMode::Conversational,
                     output_modality: RealtimeOutputModality::Audio,
+                    voice_settings: Default::default(),
                 },
                 HeaderMap::new(),
                 HeaderMap::new(),

@@ -12,9 +12,14 @@ pub(super) fn fields(path: &str) -> &'static str {
             "consolidation_cooldown_hours consolidation_max_requests consolidation_reasoning_effort pause_file"
         }
         // D215, D217, D252, D293: what a provider says of itself.
-        "model_providers.*.capabilities" => {
-            "insufficient_quota_is_rate_limit plaintext_function_arguments usage_sums_response_steps web_search_actions_require_url"
-        }
+        "model_providers.*.capabilities" => concat!(
+            "client_tool_search_as_function image_edits_via_generations insufficient_quota_is_rate_limit ",
+            "openai_compatible_images plain_tool_schema_types plaintext_function_arguments request_compression_zstd ",
+            "usage_sums_response_steps web_search_actions_require_url"
+        ),
+        // D293: the realtime voice and its input transcription model, beside upstream's
+        // `experimental_realtime_ws_*` keys.
+        "" => "experimental_realtime_transcription_model experimental_realtime_voice",
         _ => "",
     }
 }

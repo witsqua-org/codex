@@ -568,6 +568,14 @@ pub struct ModelInfo {
     /// Omit host skill paths when skills.read is available. If absent, use the runtime feature setting.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pathless_host_skills: Option<bool>,
+    /// WitLex fork (D293): the Images API model the image generation tool asks for on a provider
+    /// with `capabilities.openai_compatible_images` (Codex's tool names `gpt-image-2`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_generation_model: Option<String>,
+    /// WitLex fork (D293): the effort sent for Persistent, for a provider that has no `disabled`
+    /// effort (Codex sends `disabled`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub persistent_reasoning_effort: Option<ReasoningEffort>,
 }
 
 /// Where model metadata was obtained during local catalog resolution.
@@ -1356,6 +1364,8 @@ mod tests {
             code_mode_all_tools_schema: None,
             compress_skill_paths: None,
             pathless_host_skills: None,
+            image_generation_model: None,
+            persistent_reasoning_effort: None,
         }
     }
     #[test]

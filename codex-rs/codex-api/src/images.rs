@@ -26,6 +26,17 @@ pub struct ImageGenerationRequest {
     pub quality: Option<ImageQuality>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub size: Option<String>,
+    /// WitLex fork (D293): an OpenAI-compatible Images API that answers URLs unless asked
+    /// (`"b64_json"`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub response_format: Option<String>,
+    /// WitLex fork (D293): Qwen rewrites the prompt unless told not to.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prompt_extend: Option<bool>,
+    /// WitLex fork (D293): an edit on a provider without `/images/edits`: the input pictures as
+    /// data URLs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub image: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]

@@ -2090,6 +2090,11 @@ pub(crate) async fn build_realtime_session_config(
         event_parser,
         session_mode,
         output_modality: params.output_modality,
+        // WitLex fork (D293): a provider's own voice and transcription model.
+        voice_settings: codex_api::RealtimeVoiceSettings {
+            voice: config.experimental_realtime_voice.clone(),
+            transcription_model: config.experimental_realtime_transcription_model.clone(),
+        },
     })
 }
 

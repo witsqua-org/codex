@@ -70,6 +70,7 @@ fn session() -> RealtimeSessionConfig {
         event_parser: RealtimeEventParser::V1,
         session_mode: RealtimeSessionMode::Conversational,
         output_modality: RealtimeOutputModality::Audio,
+        voice_settings: Default::default(),
     }
 }
 

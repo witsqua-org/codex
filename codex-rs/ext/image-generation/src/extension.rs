@@ -15,6 +15,7 @@ use codex_tools::ToolExposure;
 use codex_utils_absolute_path::AbsolutePathBuf;
 
 use crate::backend::CodexImagesBackend;
+use crate::tool::CompatibleImagesApi;
 use crate::tool::ImageGenerationTool;
 
 struct ImageGenerationExtension<C> {
@@ -61,9 +62,19 @@ impl<C> ToolContributor for ImageGenerationExtension<C> {
         };
         let settings = &config.settings;
         let provider = &settings.provider;
+        // WitLex fork (D293): an OpenAI-compatible Images API with a model in the catalogue.
+        let compatible_api =
+            settings
+                .compatible_images_model
+                .clone()
+                .map(|model| CompatibleImagesApi {
+                    model,
+                    edits_via_generations: settings.image_edits_via_generations,
+                });
         if !provider.is_openai()
             && !provider.requires_openai_auth
             && !provider.uses_openai_actor_authorization()
+            && compatible_api.is_none()
         {
             return Vec::new();
         }
@@ -81,20 +92,23 @@ impl<C> ToolContributor for ImageGenerationExtension<C> {
         } else {
             ToolExposure::Direct
         };
-        vec![Arc::new(ImageGenerationTool::new(
-            CodexImagesBackend::new(
-                auth.model_provider(provider.clone()),
-                settings.http_client_factory.clone(),
-                thread_store
-                    .get::<ThreadOriginator>()
-                    .map(|originator| originator.0.clone()),
-            ),
-            config.save_root.clone(),
-            thread_store.level_id().to_string(),
-            settings.gif_enabled,
-            exposure,
-            settings.per_environment_context,
-        ))]
+        vec![Arc::new(
+            ImageGenerationTool::new(
+                CodexImagesBackend::new(
+                    auth.model_provider(provider.clone()),
+                    settings.http_client_factory.clone(),
+                    thread_store
+                        .get::<ThreadOriginator>()
+                        .map(|originator| originator.0.clone()),
+                ),
+                config.save_root.clone(),
+                thread_store.level_id().to_string(),
+                settings.gif_enabled,
+                exposure,
+                settings.per_environment_context,
+            )
+            .with_compatible_api(compatible_api),
+        )]
     }
 }
 

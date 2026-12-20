@@ -237,6 +237,13 @@ impl ToolSearchHandler {
         let args = match payload {
             ToolPayload::ToolSearch { arguments } => arguments,
             ToolPayload::Function { arguments } if nested => super::parse_arguments(&arguments)?,
+            // WitLex fork (D293): a provider's `tool_search` function call whose arguments were
+            // not JSON (one that was is recorded as a search call) is answered, not fatal.
+            ToolPayload::Function { .. } => {
+                return Err(FunctionCallError::RespondToModel(format!(
+                    "{TOOL_SEARCH_TOOL_NAME} arguments must be a JSON object with a `query`"
+                )));
+            }
             _ => {
                 return Err(FunctionCallError::Fatal(format!(
                     "{TOOL_SEARCH_TOOL_NAME} handler received unsupported payload"
