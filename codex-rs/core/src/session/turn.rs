@@ -3427,6 +3427,14 @@ async fn try_run_sampling_request(
         turn_context.provider.info(),
     );
     let mut response_steps = crate::context_manager::summed_usage::ResponseSteps::default();
+    // WitLex fork (D296): the context the request starts from, measured from a real reading, and
+    // whether the last completed response's usage was a summed one.
+    let one_step_prompt = if usage_sums_steps {
+        sess.one_step_prompt_tokens().await
+    } else {
+        None
+    };
+    let mut summed_steps_usage = false;
     let accept_actor_assessments = turn_context.config.guardian_model_provider.is_none();
     let prompt = Arc::new(prompt);
     let mut resampling = crate::guardian::ResponseResampling::new(&sess, &prompt);
@@ -3527,7 +3535,9 @@ async fn try_run_sampling_request(
     let mut completed_tools = Vec::new();
     let outcome: CodexResult<SamplingRequestResult> = loop {
         if response_completed && resampling.accepted_output.is_empty() {
-            if resampling.update_usage_boundary {
+            // WitLex fork (D296): a summed usage's estimate covers the history as it was then;
+            // output committed after it stays in the estimate of what came since.
+            if resampling.update_usage_boundary && !summed_steps_usage {
                 sess.state.lock().await.history.reset_last_usage_boundary();
             }
             // A completed final retained during the drain can defer queue-only mail.
@@ -4073,6 +4083,13 @@ async fn try_run_sampling_request(
                 .await;
                 let mut hook_output = hook_output;
                 response_work.accept_charge(&mut hook_output);
+                // WitLex fork (D293, D296): counted, but the context keeps its own measure.
+                summed_steps_usage = usage_sums_steps
+                    && retry_prompt.is_none()
+                    && (response_steps.ran_several()
+                        || token_usage.as_ref().is_some_and(|usage| {
+                            response_steps.exceeds_one_step(usage.input_tokens, one_step_prompt)
+                        }));
                 let budget_result = sess
                     .record_token_usage_info(
                         &turn_context,
@@ -4083,9 +4100,8 @@ async fn try_run_sampling_request(
                         },
                         if retry_prompt.is_some() {
                             super::TokenUsageContext::SpendingOnly
-                        } else if usage_sums_steps && response_steps.ran_several() {
-                            // WitLex fork (D293): counted, but the context keeps its own measure.
-                            super::TokenUsageContext::SummedSteps { includes_reasoning }
+                        } else if summed_steps_usage {
+                            super::TokenUsageContext::SummedSteps
                         } else {
                             super::TokenUsageContext::Sampling {
                                 includes_reasoning,

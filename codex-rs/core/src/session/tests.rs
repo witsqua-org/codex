@@ -3473,8 +3473,8 @@ async fn recompute_token_usage_updates_model_context_window() {
 
 #[test_case(crate::session::TokenUsageContext::Sampling { includes_reasoning: false, input_item_count: 0 }; "sampling")]
 #[test_case(crate::session::TokenUsageContext::SpendingOnly; "spending_only")]
-// WitLex fork (D293)
-#[test_case(crate::session::TokenUsageContext::SummedSteps { includes_reasoning: false }; "summed_steps")]
+// WitLex fork (D293, D296)
+#[test_case(crate::session::TokenUsageContext::SummedSteps; "summed_steps")]
 #[tokio::test]
 async fn record_token_usage_info_notifies_extension_contributors(
     context: crate::session::TokenUsageContext,
@@ -3581,14 +3581,18 @@ async fn record_token_usage_info_notifies_extension_contributors(
     expected_total_usage.add_assign(&second_usage);
     let expected_session_info = TokenUsageInfo {
         total_token_usage: expected_total_usage.clone(),
-        last_usage_includes_reasoning: Some(matches!(
+        last_usage_includes_reasoning: Some(!matches!(
             context,
-            crate::session::TokenUsageContext::SpendingOnly
+            crate::session::TokenUsageContext::Sampling { .. }
         )),
         last_token_usage: match context {
-            crate::session::TokenUsageContext::Sampling { .. }
-            | crate::session::TokenUsageContext::SummedSteps { .. } => second_usage.clone(),
+            crate::session::TokenUsageContext::Sampling { .. } => second_usage.clone(),
             crate::session::TokenUsageContext::SpendingOnly => first_usage.clone(),
+            // WitLex fork (D296): the context (the first reading; nothing came since), not the sum.
+            crate::session::TokenUsageContext::SummedSteps => TokenUsage {
+                total_tokens: 33,
+                ..TokenUsage::default()
+            },
         },
         model_context_window: turn_context.model_context_window(),
     };
@@ -3615,11 +3619,9 @@ async fn record_token_usage_info_notifies_extension_contributors(
                 last_usage_includes_reasoning: match context {
                     crate::session::TokenUsageContext::Sampling {
                         includes_reasoning, ..
-                    }
-                    | crate::session::TokenUsageContext::SummedSteps { includes_reasoning } => {
-                        Some(includes_reasoning)
-                    }
-                    crate::session::TokenUsageContext::SpendingOnly => None,
+                    } => Some(includes_reasoning),
+                    crate::session::TokenUsageContext::SpendingOnly
+                    | crate::session::TokenUsageContext::SummedSteps => None,
                 },
                 last_token_usage: second_usage,
                 model_context_window: turn_context.model_context_window(),
@@ -3642,7 +3644,7 @@ async fn record_token_usage_info_notifies_extension_contributors(
     let expected_context = match context {
         crate::session::TokenUsageContext::Sampling { .. } => 20,
         crate::session::TokenUsageContext::SpendingOnly
-        | crate::session::TokenUsageContext::SummedSteps { .. } => 33,
+        | crate::session::TokenUsageContext::SummedSteps => 33,
     };
     assert_eq!(session.get_total_token_usage().await, expected_context);
 }

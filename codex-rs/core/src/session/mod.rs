@@ -468,11 +468,9 @@ pub(crate) enum TokenUsageContext {
         input_item_count: usize,
     },
     SpendingOnly,
-    /// WitLex fork (D293): a response of several steps whose provider sums their usage
+    /// WitLex fork (D293, D296): a response of several steps whose provider sums their usage
     /// (`usage_sums_response_steps`): counted, but not a reading of the context.
-    SummedSteps {
-        includes_reasoning: bool,
-    },
+    SummedSteps,
 }
 
 /// Which active turn can service a network approval.
@@ -1915,6 +1913,17 @@ impl Session {
         state
             .history
             .measure_resumed_summed_steps(&base_instructions);
+    }
+
+    /// WitLex fork (D296): the context before a request, when it is measured from a real reading
+    /// (one with input), for telling a summed usage the response's items do not show
+    /// (`ResponseSteps::exceeds_one_step`).
+    pub(crate) async fn one_step_prompt_tokens(&self) -> Option<i64> {
+        let state = self.state.lock().await;
+        state
+            .token_info()
+            .is_some_and(|info| info.last_token_usage.input_tokens > 0)
+            .then(|| state.get_total_token_usage())
     }
 
     pub(crate) async fn auto_compact_window_snapshot(&self) -> AutoCompactWindowSnapshot {
@@ -6622,13 +6631,18 @@ impl Session {
                         }
                         state.token_info()
                     }
-                    TokenUsageContext::SummedSteps { includes_reasoning } => {
+                    TokenUsageContext::SummedSteps => {
                         state.update_token_info_from_summed_steps(
                             token_usage,
                             turn_context.model_context_window(),
-                            includes_reasoning,
                         );
-                        state.token_info()
+                        // WitLex fork (D296): the stored last usage (sent to clients) is the
+                        // context; contributors receive the reported usage, as for SpendingOnly.
+                        state.token_info().map(|mut info| {
+                            info.last_token_usage = token_usage.clone();
+                            info.last_usage_includes_reasoning = None;
+                            info
+                        })
                     }
                     TokenUsageContext::SpendingOnly => {
                         let mut info = state.token_info().unwrap_or(TokenUsageInfo {

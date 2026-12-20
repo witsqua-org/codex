@@ -356,13 +356,9 @@ impl SessionState {
         &mut self,
         usage: &TokenUsage,
         model_context_window: Option<i64>,
-        includes_reasoning: bool,
     ) {
-        self.history.update_token_info_from_summed_steps(
-            usage,
-            model_context_window,
-            includes_reasoning,
-        );
+        self.history
+            .update_token_info_from_summed_steps(usage, model_context_window);
     }
 
     pub(crate) fn ensure_auto_compact_window_server_prefill_from_usage(

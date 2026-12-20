@@ -4428,27 +4428,39 @@ fn summed_step_usage_is_counted_but_does_not_measure_the_context() {
     history.update_token_info_from_summed_steps(
         &summed_usage(),
         /*model_context_window*/ Some(800_000),
-        /*includes_reasoning*/ true,
     );
 
-    // The usage still counts (plan, usage display); the context is the last reading plus what came since.
-    let info = history.token_info().expect("token info");
-    assert_eq!(info.last_token_usage, summed_usage());
-    assert_eq!(info.total_token_usage.total_tokens, 10_100);
-    assert_eq!(info.model_context_window, Some(800_000));
+    // The usage still counts (plan, usage display); the context is the last reading plus what
+    // came since, and (D296) it is the last usage sent to clients, not the sum.
     let added = response
         .iter()
         .map(estimate_item_token_count)
         .fold(0i64, i64::saturating_add);
+    let info = history.token_info().expect("token info");
+    assert_eq!(
+        info.last_token_usage,
+        TokenUsage {
+            total_tokens: 100 + added,
+            ..Default::default()
+        }
+    );
+    assert_eq!(info.last_usage_includes_reasoning, Some(true));
+    assert_eq!(info.total_token_usage.total_tokens, 10_100);
+    assert_eq!(info.model_context_window, Some(800_000));
     assert_eq!(history.get_total_token_usage(), 100 + added);
 
-    // Another summed response keeps that reading; a one-step response measures the context again.
-    history.update_token_info_from_summed_steps(
-        &summed_usage(),
-        /*model_context_window*/ None,
-        /*includes_reasoning*/ true,
-    );
+    // Another summed response keeps that measure; a one-step response measures the context again.
+    history
+        .update_token_info_from_summed_steps(&summed_usage(), /*model_context_window*/ None);
     assert_eq!(history.get_total_token_usage(), 100 + added);
+    assert_eq!(
+        history
+            .token_info()
+            .expect("token info")
+            .total_token_usage
+            .total_tokens,
+        20_100
+    );
     let input_item_count = history.raw_items().len();
     history.update_token_info(
         &TokenUsage {
@@ -4462,6 +4474,39 @@ fn summed_step_usage_is_counted_but_does_not_measure_the_context() {
     assert_eq!(history.get_total_token_usage(), 400);
 }
 
+/// WitLex fork (D296): realigning the usage boundary after a summed response (history replaced,
+/// buffered output committed) keeps its items in the context's measure.
+#[test]
+fn a_summed_response_stays_counted_when_the_usage_boundary_is_realigned() {
+    let mut history = create_history_with_items(vec![user_msg("first"), assistant_msg("reply")]);
+    history.update_token_info(
+        &TokenUsage {
+            input_tokens: 90,
+            output_tokens: 10,
+            total_tokens: 100,
+            ..Default::default()
+        },
+        /*model_context_window*/ None,
+        /*includes_reasoning*/ true,
+        /*input_item_count*/ 0,
+    );
+    let response = [
+        user_msg("search the web"),
+        reasoning_with_encrypted_content(/*len*/ 800),
+        web_search_call(),
+        reasoning_with_encrypted_content(/*len*/ 800),
+        assistant_msg("found it"),
+    ];
+    history.record_items(response.iter(), TruncationPolicy::Tokens(10_000));
+    history
+        .update_token_info_from_summed_steps(&summed_usage(), /*model_context_window*/ None);
+    let context = history.get_total_token_usage();
+
+    history.reset_last_usage_boundary();
+
+    assert_eq!(history.get_total_token_usage(), context);
+}
+
 #[test]
 fn a_first_summed_response_is_estimated_from_the_history() {
     let items = vec![
@@ -4472,11 +4517,8 @@ fn a_first_summed_response_is_estimated_from_the_history() {
         assistant_msg("found it"),
     ];
     let mut history = create_history_with_items(items.clone());
-    history.update_token_info_from_summed_steps(
-        &summed_usage(),
-        /*model_context_window*/ None,
-        /*includes_reasoning*/ false,
-    );
+    history
+        .update_token_info_from_summed_steps(&summed_usage(), /*model_context_window*/ None);
 
     let estimate = items
         .iter()
@@ -4485,9 +4527,30 @@ fn a_first_summed_response_is_estimated_from_the_history() {
     assert_eq!(history.get_total_token_usage(), estimate);
 }
 
-#[test_case(true; "summed last response")]
-#[test_case(false; "one-step last response")]
-fn a_resumed_reading_of_a_summed_response_is_replaced_by_the_estimate(summed: bool) {
+fn function_call_item(call_id: &str) -> ResponseItem {
+    from_value(json!({
+        "type": "function_call", "name": "shell", "arguments": "{}", "call_id": call_id,
+    }))
+    .expect("function call")
+}
+
+fn function_call_output_item(call_id: &str) -> ResponseItem {
+    from_value(json!({
+        "type": "function_call_output", "call_id": call_id, "output": "done",
+    }))
+    .expect("function call output")
+}
+
+/// WitLex fork (D293, D296): a resumed chat's saved reading of a response that ran several
+/// steps — also one whose tools ran before the turn stopped (their outputs follow it) — is
+/// replaced by the estimate; a one-step response's reading, or a saved estimate, stays.
+#[test_case(true, false; "summed last response")]
+#[test_case(true, true; "summed last response with tool outputs after it")]
+#[test_case(false, false; "one-step last response")]
+fn a_resumed_reading_of_a_summed_response_is_replaced_by_the_estimate(
+    summed: bool,
+    trailing_outputs: bool,
+) {
     let mut items = vec![
         user_msg("search the web"),
         reasoning_with_encrypted_content(800),
@@ -4495,7 +4558,15 @@ fn a_resumed_reading_of_a_summed_response_is_replaced_by_the_estimate(summed: bo
     if summed {
         items.extend([web_search_call(), reasoning_with_encrypted_content(800)]);
     }
-    items.push(assistant_msg("found it"));
+    if trailing_outputs {
+        items.extend([function_call_item("call-1"), function_call_item("call-2")]);
+        items.extend([
+            function_call_output_item("call-1"),
+            function_call_output_item("call-2"),
+        ]);
+    } else {
+        items.push(assistant_msg("found it"));
+    }
     let mut history = ContextManager::default();
     history.replace(items);
     history.set_token_info(Some(TokenUsageInfo {
@@ -4511,16 +4582,79 @@ fn a_resumed_reading_of_a_summed_response_is_replaced_by_the_estimate(summed: bo
 
     history.measure_resumed_summed_steps(&base_instructions);
 
-    let expected = if summed {
-        history
+    let info = history.token_info().expect("token info");
+    assert_eq!(info.total_token_usage, summed_usage());
+    if summed {
+        let estimate = history
             .estimate_token_count_with_base_instructions(&base_instructions)
-            .expect("estimate")
+            .expect("estimate");
+        assert_eq!(history.get_total_token_usage(), estimate);
+        assert_eq!(
+            info.last_token_usage,
+            TokenUsage {
+                total_tokens: estimate,
+                ..Default::default()
+            }
+        );
     } else {
-        10_000
+        assert_eq!(history.get_total_token_usage(), 10_000);
+        assert_eq!(info.last_token_usage, summed_usage());
+    }
+}
+
+/// WitLex fork (D296): a saved reading with no input is the engine's own estimate (what a
+/// summed response leaves since D296) and is kept on resume.
+#[test]
+fn a_resumed_estimate_is_kept() {
+    let mut history = ContextManager::default();
+    history.replace(vec![
+        user_msg("search the web"),
+        reasoning_with_encrypted_content(800),
+        web_search_call(),
+        reasoning_with_encrypted_content(800),
+        assistant_msg("found it"),
+    ]);
+    let estimate = TokenUsage {
+        total_tokens: 4_321,
+        ..Default::default()
     };
-    assert_eq!(history.get_total_token_usage(), expected);
+    let item_count = history.raw_items().len();
+    history.set_token_info_with_boundary(
+        Some(TokenUsageInfo {
+            total_token_usage: summed_usage(),
+            last_token_usage: estimate.clone(),
+            last_usage_includes_reasoning: Some(true),
+            model_context_window: None,
+        }),
+        item_count,
+    );
+
+    history.measure_resumed_summed_steps(&BaseInstructions {
+        text: "You are a helpful assistant.".to_string(),
+        provenance: None,
+    });
+
+    assert_eq!(history.get_total_token_usage(), 4_321);
     assert_eq!(
         history.token_info().expect("token info").last_token_usage,
-        summed_usage()
+        estimate
     );
+}
+
+/// WitLex fork (D296): a response with tool calls and no reasoning item per step is taken as
+/// summed when its input is beyond what one step reads from a real reading; never without a tool
+/// call or without such a reading.
+#[test]
+fn a_summed_usage_without_reasoning_items_is_told_by_its_input() {
+    let mut steps = ResponseSteps::default();
+    steps.observe(&function_call_item("call-1"));
+    steps.observe(&function_call_item("call-2"));
+    assert!(!steps.ran_several());
+    assert!(steps.exceeds_one_step(/*input_tokens*/ 20_000, Some(10_000)));
+    assert!(!steps.exceeds_one_step(/*input_tokens*/ 15_000, Some(10_000)));
+    assert!(!steps.exceeds_one_step(/*input_tokens*/ 20_000, None));
+
+    let mut answer_only = ResponseSteps::default();
+    answer_only.observe(&assistant_msg("done"));
+    assert!(!answer_only.exceeds_one_step(/*input_tokens*/ 20_000, Some(10_000)));
 }
