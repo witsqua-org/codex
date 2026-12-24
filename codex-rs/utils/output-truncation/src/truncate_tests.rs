@@ -128,6 +128,35 @@ fn truncate_mcp_tool_result_names_an_image_and_keeps_the_text_beside_it() {
 }
 
 #[test]
+fn truncate_mcp_tool_result_previews_an_app_result_with_an_image_as_before() {
+    let image =
+        serde_json::json!({"type": "image", "data": "A".repeat(2_000), "mimeType": "image/png"});
+    let text = serde_json::json!({"type": "text", "text": "page 3"});
+    let resource = serde_json::json!({
+        "type": "resource",
+        "resource": {"uri": "ui://widget/page.html", "text": "<html></html>"},
+    });
+    let plain = large_text_result(serde_json::json!({"k": "v"}));
+
+    for result in [
+        CallToolResult {
+            content: vec![text.clone(), image.clone()],
+            structured_content: Some(serde_json::json!({"x": 1})),
+            ..plain.clone()
+        },
+        CallToolResult {
+            content: vec![text, resource, image],
+            ..plain
+        },
+    ] {
+        let truncated = truncate_mcp_tool_result(&result, /*max_bytes*/ 1024).into_owned();
+
+        let preview = truncated.content[0]["text"].as_str().unwrap();
+        assert!(preview.contains(r#"{"content":[{"#), "{preview}");
+    }
+}
+
+#[test]
 fn truncate_mcp_tool_result_drops_large_metadata_whole() {
     let max_bytes = 1024;
     let meta = serde_json::json!({"k": "m".repeat(max_bytes / 4 - 7)});
