@@ -956,6 +956,7 @@ impl ToolRegistry {
         {
             Ok(()) => {}
             Err(PreToolUseError::Blocked(message)) => {
+                note_answered_by_hook(call_state.as_deref());
                 if tool.is_builtin_control_tool() {
                     let mut analytics = ControlToolCallGuard::new(&invocation);
                     analytics.finish(ControlToolCallStatus::Rejected);
@@ -1163,6 +1164,9 @@ impl ToolRegistry {
             }
             Ok(mut result) => {
                 if let Some(outcome) = post_tool_use_outcome {
+                    if outcome.should_block || outcome.feedback_message.is_some() {
+                        note_answered_by_hook(call_state.as_deref());
+                    }
                     if outcome.should_block {
                         let message = outcome.feedback_message.unwrap_or_else(|| {
                             "PostToolUse hook blocked the tool result".to_string()
@@ -1195,6 +1199,12 @@ impl ToolRegistry {
                 Err(err)
             }
         }
+    }
+}
+
+fn note_answered_by_hook(call_state: Option<&ToolCallState>) {
+    if let Some(state) = call_state {
+        let _ = state.answered_by_hook.set(());
     }
 }
 

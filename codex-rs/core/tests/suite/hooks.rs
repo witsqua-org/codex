@@ -85,6 +85,7 @@ use core_test_support::skip_if_no_network;
 use core_test_support::skip_if_wine_exec;
 use core_test_support::streaming_sse::StreamingSseChunk;
 use core_test_support::streaming_sse::start_streaming_sse_server;
+use core_test_support::test_codex::TestCodex;
 use core_test_support::test_codex::local_requests;
 use core_test_support::test_codex::test_codex;
 use core_test_support::test_codex::turn_permission_fields;
@@ -1126,6 +1127,24 @@ print(json.dumps({{
         .context("write resume and compact session start hook script")?;
     fs::write(home.join("hooks.json"), hooks.to_string()).context("write hooks.json")?;
     Ok(())
+}
+
+/// WitLex (D361): whether the call's recorded output is marked as a hook's words.
+async fn output_recorded_from_hook(test: &TestCodex, call_id: &str) -> Result<bool> {
+    test.codex.flush_rollout().await?;
+    let rollout = fs::read_to_string(test.codex.rollout_path().expect("rollout path"))?;
+    let output = rollout
+        .lines()
+        .map(serde_json::from_str::<Value>)
+        .collect::<Result<Vec<_>, _>>()?
+        .into_iter()
+        .map(|line| line["payload"].clone())
+        .find(|item| item["type"] == "function_call_output" && item["call_id"] == call_id)
+        .context("the call's output in the rollout")?;
+    Ok(
+        output["internal_chat_message_metadata_passthrough"]["content_item_metadata"]
+            == serde_json::json!([{"provenance": {"type": "harness", "hook": true}}]),
+    )
 }
 
 fn rollout_hook_prompt_texts(text: &str) -> Result<Vec<String>> {
@@ -5778,6 +5797,7 @@ async fn pre_tool_use_blocks_exec_command_before_execution() -> Result<()> {
             .as_str()
             .is_some_and(|turn_id| !turn_id.is_empty())
     );
+    assert!(output_recorded_from_hook(&test, call_id).await?);
 
     Ok(())
 }
@@ -6200,6 +6220,7 @@ async fn post_tool_use_records_additional_context_for_exec_command() -> Result<(
             .as_str()
             .is_some_and(|turn_id| !turn_id.is_empty())
     );
+    assert!(!output_recorded_from_hook(&test, call_id).await?);
 
     Ok(())
 }
@@ -6260,6 +6281,7 @@ async fn post_tool_use_block_decision_replaces_exec_command_output_with_reason()
         hook_inputs[0]["tool_response"],
         Value::String("blocked-output".to_string())
     );
+    assert!(output_recorded_from_hook(&test, call_id).await?);
 
     Ok(())
 }
@@ -6321,6 +6343,7 @@ async fn post_tool_use_continue_false_replaces_exec_command_output_with_stop_rea
         hook_inputs[0]["tool_response"],
         Value::String("stop-output".to_string())
     );
+    assert!(output_recorded_from_hook(&test, call_id).await?);
 
     Ok(())
 }
@@ -6385,6 +6408,7 @@ async fn post_tool_use_exit_two_replaces_one_shot_exec_command_output_with_feedb
         hook_inputs[0]["tool_response"],
         Value::String("post-hook-output".to_string())
     );
+    assert!(output_recorded_from_hook(&test, call_id).await?);
 
     Ok(())
 }

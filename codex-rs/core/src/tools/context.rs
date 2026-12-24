@@ -53,6 +53,8 @@ pub(crate) struct ToolCallState {
     pub(crate) terminal_outcome: OnceLock<ToolCallOutcome>,
     pub(crate) handler_started_at: OnceLock<Instant>,
     pub(crate) delivered_assistant_message: OnceLock<String>,
+    /// WitLex (D361): a hook's words stand in the place of the tool's result.
+    pub(crate) answered_by_hook: OnceLock<()>,
     pub(crate) invocation: crate::agent::host::InvocationReservation,
 }
 

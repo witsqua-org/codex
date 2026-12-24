@@ -37,7 +37,9 @@ use codex_direct_tool_timing::ToolGateTiming;
 use codex_extension_api::ToolCallOutcome;
 use codex_history::ResponseItemEnvelope;
 use codex_protocol::error::CodexErr;
+use codex_protocol::models::ContentItemMetadata;
 use codex_protocol::models::ResponseInputItem;
+use codex_protocol::models::ResponseItem;
 use codex_tool_call_id::ToolCallId;
 
 struct ToolCallTimingGuard {
@@ -181,6 +183,20 @@ impl ToolCallRuntime {
                     .metadata
                     .get_or_insert_default()
                     .delivered_assistant_message = Some(text.clone());
+            }
+            if call_state.answered_by_hook.get().is_some()
+                && let ResponseItem::FunctionCallOutput {
+                    internal_chat_message_metadata_passthrough: metadata,
+                    ..
+                }
+                | ResponseItem::CustomToolCallOutput {
+                    internal_chat_message_metadata_passthrough: metadata,
+                    ..
+                } = &mut response.item
+            {
+                // Such an output is one text.
+                metadata.get_or_insert_default().content_item_metadata =
+                    Some(vec![ContentItemMetadata::command_hook()]);
             }
             recorder.attach_direct_call_to_output(&mut response.item, recorded_call, &context_ids);
             Ok(response)
