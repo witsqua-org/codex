@@ -196,6 +196,25 @@ fn paginated_mcp_caps_arguments_and_results_independently() {
 }
 
 #[test]
+fn paginated_mcp_keeps_small_result_metadata_when_the_content_is_cut() {
+    let call = persisted_mcp_call(
+        serde_json::from_value(json!({
+            "id": "call", "server": "test", "tool": "read", "status": "completed",
+            "arguments": {},
+            "result": {
+                "content": [{"type": "image", "data": "y".repeat(128 * 1024), "mimeType": "image/jpeg"}],
+                "_meta": {"example/pages": [[1, 3]]}
+            }
+        }))
+        .unwrap(),
+    );
+    let result = call.result.as_ref().unwrap();
+    assert_eq!(result.meta, Some(json!({"example/pages": [[1, 3]]})));
+    assert!(serde_json::to_vec(result).unwrap().len() <= 64 * 1024);
+    assert_eq!(persisted_mcp_call(call.clone()), call);
+}
+
+#[test]
 fn paginated_mcp_bounds_errors_without_a_result() {
     let call = persisted_mcp_call(
         serde_json::from_value(json!({

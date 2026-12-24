@@ -77,6 +77,58 @@ fn truncate_mcp_tool_result_compacts_large_result() {
     assert_eq!(truncated_again.as_ref(), &truncated);
 }
 
+fn large_text_result(meta: serde_json::Value) -> CallToolResult {
+    CallToolResult {
+        content: vec![serde_json::json!({
+            "type": "text",
+            "text": format!("head\n{}\ntail", "line\n".repeat(5_000)),
+        })],
+        structured_content: None,
+        is_error: None,
+        meta: Some(meta),
+    }
+}
+
+#[test]
+fn truncate_mcp_tool_result_keeps_small_metadata_beside_readable_text() {
+    let max_bytes = 1024;
+    // `{"k":"…"}` is eight bytes longer than its text.
+    let meta = serde_json::json!({"k": "m".repeat(max_bytes / 4 - 8)});
+
+    let truncated =
+        truncate_mcp_tool_result(&large_text_result(meta.clone()), max_bytes).into_owned();
+
+    assert_eq!(truncated.meta, Some(meta));
+    assert!(serde_json::to_string(&truncated).unwrap().len() <= max_bytes);
+    let preview = truncated.content[0]["text"].as_str().unwrap();
+    assert!(preview.starts_with("Truncated tool output:\nhead\nline\n"));
+    assert!(preview.ends_with("tail"));
+}
+
+#[test]
+fn truncate_mcp_tool_result_drops_large_metadata_whole() {
+    let max_bytes = 1024;
+    let meta = serde_json::json!({"k": "m".repeat(max_bytes / 4 - 7)});
+
+    let truncated = truncate_mcp_tool_result(&large_text_result(meta), max_bytes).into_owned();
+
+    assert_eq!(truncated.meta, None);
+    assert!(serde_json::to_string(&truncated).unwrap().len() <= max_bytes);
+}
+
+#[test]
+fn truncate_mcp_tool_result_drops_metadata_with_its_structured_content() {
+    let result = CallToolResult {
+        structured_content: Some(serde_json::json!({"x": 1})),
+        ..large_text_result(serde_json::json!({"k": "v"}))
+    };
+
+    let truncated = truncate_mcp_tool_result(&result, /*max_bytes*/ 1024).into_owned();
+
+    assert_eq!(truncated.structured_content, None);
+    assert_eq!(truncated.meta, None);
+}
+
 #[test]
 fn truncate_bytes_less_than_placeholder_returns_placeholder() {
     let content = "example output";

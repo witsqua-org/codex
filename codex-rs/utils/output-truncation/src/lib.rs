@@ -13,6 +13,7 @@ pub use codex_utils_string::approx_bytes_for_tokens;
 pub use codex_utils_string::approx_token_count;
 pub use codex_utils_string::approx_tokens_from_byte_count;
 use codex_utils_string::plan_token_truncation;
+use codex_utils_string::serialized_json_bytes;
 use codex_utils_string::take_bytes_at_char_boundary;
 use codex_utils_string::truncate_middle_chars;
 
@@ -109,13 +110,22 @@ pub fn truncate_mcp_tool_result(
         return Cow::Borrowed(result);
     }
 
-    let meta = None;
+    // Structured content and its metadata belong together: without the one, a client can't
+    // make sense of the other. Metadata beside plain content stands on its own. It is kept
+    // whole, or dropped if it would take more than a quarter of the budget from the preview.
+    let meta = result
+        .meta
+        .as_ref()
+        .filter(|meta| {
+            result.structured_content.is_none()
+                && serialized_json_bytes(meta).is_ok_and(|bytes| bytes <= max_bytes / 4)
+        })
+        .cloned();
 
     // Keep plain output recognizable after truncation. Rich results retain their
     // serialized preview so history can distinguish them from plain output.
     if result.is_error != Some(true)
         && result.structured_content.is_none()
-        && result.meta.is_none()
         && let Some(blocks) = result
             .content
             .iter()
