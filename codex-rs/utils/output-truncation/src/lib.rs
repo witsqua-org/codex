@@ -123,16 +123,24 @@ pub fn truncate_mcp_tool_result(
         .cloned();
 
     // Keep plain output recognizable after truncation, with an image named rather than cut:
-    // a part of its data shows nothing. Other rich results retain their serialized preview so
-    // history can distinguish them from plain output.
+    // a part of its data shows nothing. The text beside an image is kept whatever it holds, as
+    // JSON often does. Other rich results retain their serialized preview so history can
+    // distinguish them from plain output.
+    let is_image = |block: &serde_json::Value| block["type"] == "image";
+    let has_image = result.content.iter().any(is_image);
     if result.is_error != Some(true)
         && result.structured_content.is_none()
         && let Some(blocks) = result
             .content
             .iter()
-            .map(|block| match block["type"].as_str() {
-                Some("image") => Some("<image content omitted because of its size>"),
-                _ => plain_output_text(block),
+            .map(|block| {
+                if is_image(block) {
+                    Some("<image content omitted because of its size>")
+                } else if has_image {
+                    block["text"].as_str()
+                } else {
+                    plain_output_text(block)
+                }
             })
             .collect::<Option<Vec<_>>>()
         && blocks.iter().any(|text| !text.is_empty())
