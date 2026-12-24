@@ -18,8 +18,10 @@ pub(super) fn fields(path: &str) -> &'static str {
             "usage_sums_response_steps web_search_actions_require_url"
         ),
         // D293: the realtime voice and its input transcription model, beside upstream's
-        // `experimental_realtime_ws_*` keys.
-        "" => "experimental_realtime_transcription_model experimental_realtime_voice",
+        // `experimental_realtime_ws_*` keys. D362: no built-in provider that is not configured.
+        "" => {
+            "experimental_realtime_transcription_model experimental_realtime_voice only_configured_model_providers"
+        }
         _ => "",
     }
 }

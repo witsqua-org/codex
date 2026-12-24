@@ -9661,6 +9661,10 @@
       },
       "type": "array"
     },
+    "only_configured_model_providers": {
+      "description": "WitLex fork (D362): when true, a built-in model provider exists only if `model_providers` has an entry for it, so a thread saved with another provider is refused instead of being sent there.",
+      "type": "boolean"
+    },
     "openai_base_url": {
       "description": "Base URL override for the built-in `openai` model provider.",
       "type": "string"

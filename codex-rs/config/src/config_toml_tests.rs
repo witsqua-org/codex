@@ -329,3 +329,28 @@ fn otel_headers_helper_interval_must_be_positive() {
         900000
     );
 }
+
+#[test]
+fn only_configured_model_providers_leaves_out_the_other_built_in_ones() {
+    let built_in = |toml: &str| {
+        let config: ConfigToml = toml::from_str(toml).expect("TOML deserialization should succeed");
+        let mut ids: Vec<_> = config.built_in_model_providers().into_keys().collect();
+        ids.sort();
+        ids
+    };
+    let entry = "[model_providers.gcp]\nproject_id = 'example-project'\n[model_providers.mine]\nname = 'Mine'\n";
+    let all = built_in(entry);
+    assert!(all.contains(&"openai".to_string()) && all.contains(&"ollama".to_string()));
+    assert_eq!(
+        built_in(&format!("only_configured_model_providers = false\n{entry}")),
+        all
+    );
+    assert_eq!(
+        built_in(&format!("only_configured_model_providers = true\n{entry}")),
+        vec!["gcp".to_string()]
+    );
+    assert_eq!(
+        built_in("only_configured_model_providers = true"),
+        Vec::<String>::new()
+    );
+}

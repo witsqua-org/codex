@@ -7406,6 +7406,71 @@ async fn thread_resume_returns_provider_error_even_with_provider_override(
     Ok(())
 }
 
+/// WitLex fork (D362): with `only_configured_model_providers` a thread saved with a built-in
+/// provider is refused as one of any other unknown provider is; its history stays readable.
+#[test_case::test_case("openai"; "openai")]
+#[test_case::test_case("ollama"; "ollama")]
+#[tokio::test]
+async fn thread_resume_refuses_a_built_in_provider_that_is_not_configured(
+    saved_provider: &str,
+) -> Result<()> {
+    let server = create_mock_responses_server_repeating_assistant("Done").await;
+    let home = TempDir::new()?;
+    mock_responses_config(&server.uri()).write(home.path())?;
+    let config_path = home.path().join("config.toml");
+    let config = std::fs::read_to_string(&config_path)?;
+    // A built-in route that were still there would end at the mock server, not at the provider.
+    let openai_base_url = format!("{}/v1", server.uri());
+    std::fs::write(
+        &config_path,
+        format!(
+            "only_configured_model_providers = true\nopenai_base_url = '{openai_base_url}'\n{config}"
+        ),
+    )?;
+    let thread_id = create_fake_rollout(
+        home.path(),
+        "2025-01-05T12-00-00",
+        "2025-01-05T12:00:00Z",
+        "Saved history",
+        Some(saved_provider),
+        /*git_info*/ None,
+    )?;
+    let mut client = TestAppServer::builder()
+        .with_codex_home(home.path())
+        .build_initialized()
+        .await?;
+    let id = client
+        .send_thread_resume_request(ThreadResumeParams {
+            thread_id: thread_id.clone(),
+            ..Default::default()
+        })
+        .await?;
+    let error = client
+        .read_stream_until_error_message(RequestId::Integer(id))
+        .await?;
+    assert_eq!(
+        error.error.data,
+        Some(json!({"type": "modelProviderNotConfigured", "modelProvider": saved_provider}))
+    );
+    let id = client
+        .send_raw_request(
+            "thread/read",
+            Some(json!({"threadId": thread_id, "includeTurns": true})),
+        )
+        .await?;
+    let read: codex_app_server_protocol::ThreadReadResponse = client.read_response(id).await?;
+    assert_eq!(read.thread.model_provider, saved_provider);
+    assert!(
+        server
+            .received_requests()
+            .await
+            .expect("mock server should record received requests")
+            .iter()
+            .all(|request| !request.url.path().ends_with("/responses"))
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn thread_resume_recovers_after_provider_configuration_is_restored() -> Result<()> {
     let server = create_mock_responses_server_repeating_assistant("Done").await;

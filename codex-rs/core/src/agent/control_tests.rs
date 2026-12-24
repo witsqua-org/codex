@@ -1206,6 +1206,52 @@ async fn ensure_v2_child_loaded_preserves_evicted_parent_authority() {
     check_v2_agent_reload(V2ReloadRoute::NestedParent).await;
 }
 
+/// WitLex fork (D362): an agent goes on with the provider it was saved with. One that the
+/// configuration does not have refuses the reload; the agent never moves to another provider.
+#[tokio::test]
+async fn v2_agent_reload_refuses_a_saved_provider_that_is_not_configured() {
+    let (home, mut config) = test_config().await;
+    config.features.enable(Feature::MultiAgentV2).unwrap();
+    config.features.enable(Feature::Sqlite).unwrap();
+    let harness = AgentControlHarness::new_with_config(home, config).await;
+    let (_, parent) = harness.start_paginated_thread().await;
+    let control = parent
+        .session
+        .services
+        .local_agent_runtime
+        .control(parent.session.session_id());
+    let child_id = spawn_v2_reload_test_child(&control, harness.config.clone(), &parent, "worker")
+        .await
+        .thread_id;
+    let child = harness.manager.get_thread(child_id).await.unwrap();
+    child
+        .inject_response_items(vec![assistant_message(
+            "child persisted",
+            Some(MessagePhase::FinalAnswer),
+        )])
+        .await
+        .unwrap();
+    child.shutdown_and_wait().await.unwrap();
+    assert!(harness.manager.remove_thread(&child_id).await.is_some());
+
+    let mut sender_config = harness.config.clone();
+    let saved = sender_config.model_provider_id.clone();
+    let provider = sender_config.model_providers.remove(&saved).unwrap();
+    sender_config.model_provider_id = "configured".to_string();
+    sender_config
+        .model_providers
+        .insert("configured".to_string(), provider);
+    let error = control
+        .ensure_v2_agent_loaded(sender_config, child_id, /*parent*/ None)
+        .await
+        .expect_err("a provider that is not configured must refuse the reload");
+    assert_eq!(
+        error.to_string(),
+        format!("Model provider `{saved}` not found")
+    );
+    assert_thread_not_loaded(&harness.manager, child_id).await;
+}
+
 #[tokio::test]
 async fn cancelled_v2_send_finishes_reload_registration() {
     let (home, mut config) = test_config().await;

@@ -453,6 +453,11 @@ pub struct ConfigToml {
     /// Base URL override for the built-in `openai` model provider.
     pub openai_base_url: Option<String>,
 
+    /// WitLex fork (D362): when true, a built-in model provider exists only if `model_providers`
+    /// has an entry for it, so a thread saved with another provider is refused instead of being
+    /// sent there.
+    pub only_configured_model_providers: Option<bool>,
+
     /// Machine-local realtime audio device preferences used by realtime voice.
     #[serde(default)]
     pub audio: Option<RealtimeAudioToml>,
@@ -906,6 +911,20 @@ impl TryFrom<toml::Value> for ConfigToml {
 }
 
 impl ConfigToml {
+    /// The built-in model providers this configuration leaves available: all of them, or with
+    /// `only_configured_model_providers` those it configures itself.
+    pub fn built_in_model_providers(&self) -> HashMap<String, ModelProviderInfo> {
+        let openai_base_url = self
+            .openai_base_url
+            .clone()
+            .filter(|value| !value.is_empty());
+        let mut providers = codex_model_provider_info::built_in_model_providers(openai_base_url);
+        if self.only_configured_model_providers == Some(true) {
+            providers.retain(|id, _| self.model_providers.contains_key(id));
+        }
+        providers
+    }
+
     /// Derive the effective permission profile from sandbox config.
     ///
     /// Call this only after ruling out `default_permissions`: named

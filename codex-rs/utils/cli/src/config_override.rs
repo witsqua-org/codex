@@ -303,7 +303,7 @@ mod tests {
 
     #[test]
     fn witlex_fields_are_accepted_on_the_command_line() {
-        // WitLex (D205, D215, D217, D252, D293, YE): the fork's own settings, passed by the desktop app with -c.
+        // WitLex (D205, D215, D217, D252, D293, D362, YE): the fork's own settings, passed by the desktop app with -c.
         let overrides = CliConfigOverrides {
             raw_overrides: [
                 "features.witlex_document_guard=true",
@@ -322,6 +322,7 @@ mod tests {
                 "model_providers.qwen.capabilities.web_search_actions_require_url=true",
                 "experimental_realtime_voice='Tina'",
                 "experimental_realtime_transcription_model='qwen3-asr-flash-realtime'",
+                "only_configured_model_providers=true",
             ]
             .map(String::from)
             .into(),
@@ -335,6 +336,7 @@ mod tests {
                 "memories.consolidation_reasoning_effort".to_string(),
                 "experimental_realtime_transcription_model".to_string(),
                 "experimental_realtime_voice".to_string(),
+                "only_configured_model_providers".to_string(),
                 "memories.pause_file".to_string(),
                 "model_providers.*.capabilities.client_tool_search_as_function".to_string(),
                 "model_providers.*.capabilities.image_edits_via_generations".to_string(),

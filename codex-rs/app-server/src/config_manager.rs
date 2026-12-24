@@ -1151,7 +1151,7 @@ fn validate_provider_selection(
     }
     layers.requirements_toml().check_model_provider(provider)?;
     if !config.model_providers.contains_key(provider)
-        && !built_in_model_providers(config.openai_base_url.clone()).contains_key(provider)
+        && !config.built_in_model_providers().contains_key(provider)
     {
         return Err(std::io::Error::new(
             std::io::ErrorKind::NotFound,

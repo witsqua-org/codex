@@ -17,6 +17,7 @@ use codex_exec_server::LOCAL_FS;
 use codex_features::Feature;
 use codex_login::CodexAuth;
 use codex_login::default_client::RESIDENCY_HEADER_NAME;
+use codex_model_provider_info::built_in_model_providers;
 use codex_models_manager::bundled_models_response;
 use codex_protocol::config_types::ModelProviderAuthInfo;
 use core_test_support::PathBufExt;
