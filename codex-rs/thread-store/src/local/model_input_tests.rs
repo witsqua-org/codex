@@ -204,6 +204,71 @@ async fn what_cannot_be_read_or_is_not_known_is_listed_as_such() {
 }
 
 #[tokio::test]
+async fn what_was_said_last_before_hanging_up_is_listed_without_a_turn() {
+    let home = TempDir::new().expect("temp dir");
+    let voice = |id: &str, content: Value| {
+        let mut payload = json!({"id": id, "realtime_session_id": "voice-1"});
+        payload
+            .as_object_mut()
+            .expect("payload")
+            .extend(content.as_object().expect("content").clone());
+        json!({"type": "realtime_item", "payload": payload})
+    };
+    let saved = |id: &str, reason: &str, input: &str| {
+        voice(
+            id,
+            json!({"type": "session_input_saved", "reason": reason, "source_event_ids": ["frame"], "input_item_id": id, "input": input}),
+        )
+    };
+    rollout(
+        home.path(),
+        THREAD,
+        /*second*/ 0,
+        &[
+            started("turn-1"),
+            voice("start", json!({"type": "realtime_session_started"})),
+            voice(
+                "frame",
+                json!({"type": "frame", "channels": {"voice_transcript": {"role": "user", "text": "spoken"}}}),
+            ),
+            // The receipt of an input that has an item of its own.
+            saved("chunk", "chunk", "spoken"),
+            said("turn-1", "spoken"),
+            saved("last", "session_end", "said last"),
+            voice(
+                "closed",
+                json!({"type": "realtime_session_closed", "outcome": "ended"}),
+            ),
+            started("turn-2"),
+            said("turn-2", "typed"),
+        ],
+    );
+
+    for (from, types) in [
+        (None, vec!["message", "realtime_input", "message"]),
+        (Some("turn-1"), vec!["message", "realtime_input", "message"]),
+        (Some("turn-2"), vec!["message"]),
+    ] {
+        let response = list(home.path(), from).await.expect("list");
+        let listed = told(&response);
+        assert_eq!(
+            listed
+                .iter()
+                .map(|entry| entry["type"].clone())
+                .collect::<Vec<_>>(),
+            types,
+            "{from:?}"
+        );
+        if from.is_none() {
+            assert_eq!(
+                listed[1],
+                json!({"type": "realtime_input", "parts": [{"length": 9}]})
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn begins_with_a_turn_that_is_there() {
     let home = TempDir::new().expect("temp dir");
     rollout(

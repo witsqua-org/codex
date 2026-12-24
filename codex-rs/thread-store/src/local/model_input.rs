@@ -17,6 +17,8 @@ use codex_protocol::models::FunctionCallOutputContentItem;
 use codex_protocol::models::InternalChatMessageMetadataPassthrough;
 use codex_protocol::models::ResponseItem;
 use codex_protocol::protocol::EventMsg;
+use codex_protocol::realtime::RealtimeItemContent;
+use codex_protocol::realtime::SessionInputReason;
 use codex_rollout::ReverseJsonlScanner;
 use codex_rollout::RolloutItem;
 use codex_rollout::ScanOutcome;
@@ -131,8 +133,30 @@ fn scan_blocking(
                 | RolloutItem::TokenUsageRecord(_)
                 | RolloutItem::WorldState(_)
                 | RolloutItem::SecurityRiskScore(_)
-                | RolloutItem::RetainedContext(_)
-                | RolloutItem::RealtimeItem(_) => {}
+                | RolloutItem::RetainedContext(_) => {}
+                RolloutItem::RealtimeItem(item) => match item.content {
+                    // What was said last before the voice session ended has no item of its own: the engine gives it to
+                    // the model with the next turn, whichever that is.
+                    RealtimeItemContent::SessionInputSaved {
+                        reason: SessionInputReason::SessionEnd,
+                        input,
+                        ..
+                    } => listed.data.push(ThreadModelInput {
+                        parts: vec![part(Some(&input))],
+                        ..typed("realtime_input")
+                    }),
+                    // Given to the model by an item of its own, or not at all.
+                    RealtimeItemContent::SessionInputSaved {
+                        reason: SessionInputReason::Chunk,
+                        ..
+                    }
+                    | RealtimeItemContent::TurnInputAccepted { .. }
+                    | RealtimeItemContent::RealtimeSessionStarted
+                    | RealtimeItemContent::Frame { .. }
+                    | RealtimeItemContent::TranscriptSegment { .. }
+                    | RealtimeItemContent::BemItemPromoted { .. }
+                    | RealtimeItemContent::RealtimeSessionClosed { .. } => {}
+                },
             }
         }
     }
