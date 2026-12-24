@@ -50,6 +50,7 @@ pub struct SandboxState {
 struct SandboxLauncher {
     /// A full CLI on the MCP server's host, supporting `sandbox --sandbox-state-json`.
     /// Remote/HTTP servers and hosts without a verified, UTF-8 CLI path omit the envelope.
+    /// WitLex (D363): so do servers whose own entry does not give them `CODEX_HOME`.
     codex_executable: AbsolutePathBuf,
 }
 
@@ -60,12 +61,19 @@ pub(crate) async fn sandbox_codex_executable(
     environment_id: &str,
 ) -> Option<AbsolutePathBuf> {
     let server = config.mcp_server_catalog.server(server_key)?.config();
+    let codex_config::McpServerTransportConfig::Stdio { env, env_vars, .. } = &server.transport
+    else {
+        return None;
+    };
+    // WitLex (D363): the launcher reads its configuration from `CODEX_HOME` and stops without it.
+    // A server is not given the variable unless its own entry names it.
+    let has_codex_home = match env.as_ref().and_then(|env| env.get("CODEX_HOME")) {
+        Some(codex_home) => !codex_home.is_empty(),
+        None => env_vars.iter().any(|var| var.name() == "CODEX_HOME"),
+    };
     if environment_id != codex_config::DEFAULT_MCP_SERVER_ENVIRONMENT_ID
         || !server.is_local_environment()
-        || !matches!(
-            server.transport,
-            codex_config::McpServerTransportConfig::Stdio { .. }
-        )
+        || !has_codex_home
     {
         return None;
     }

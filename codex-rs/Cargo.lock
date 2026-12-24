@@ -5826,7 +5826,6 @@ name = "codex-utils-home-dir"
 version = "0.179.0"
 dependencies = [
  "codex-utils-absolute-path",
- "dirs",
  "pretty_assertions",
  "tempfile",
 ]

@@ -2657,7 +2657,15 @@ async fn stdio_mcp_tool_call_includes_sandbox_state_meta(
             insert_mcp_server(
                 config,
                 server_name,
-                stdio_transport(rmcp_test_server_bin, /*env*/ None, Vec::new()),
+                // WitLex (D363): only a server given `CODEX_HOME` is offered the launcher.
+                stdio_transport(
+                    rmcp_test_server_bin,
+                    Some(HashMap::from([(
+                        "CODEX_HOME".to_string(),
+                        config.codex_home.to_string_lossy().into_owned(),
+                    )])),
+                    Vec::new(),
+                ),
                 TestMcpServerOptions {
                     environment_id: remote_aware_environment_id(),
                     ..Default::default()

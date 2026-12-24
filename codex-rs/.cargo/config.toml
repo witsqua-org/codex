@@ -1,4 +1,8 @@
 [env]
+# WitLex (D363): the engine has no default home folder, so what cargo starts (tests above all) gets one here, never the
+# person's ~/.codex. One set by hand counts. It has to exist: mkdir -p target/codex-home
+CODEX_HOME = { value = "target/codex-home", relative = true }
+
 # Roughly one arena per four CPUs reduces idle RSS after Linux musl conversations unload.
 JEMALLOC_SYS_WITH_MALLOC_CONF = "narenas_ratio:0.25"
 

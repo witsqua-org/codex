@@ -1,15 +1,16 @@
 use codex_utils_absolute_path::AbsolutePathBuf;
-use dirs::home_dir;
 use std::path::PathBuf;
 
-/// Returns the path to the Codex configuration directory, which can be
-/// specified by the `CODEX_HOME` environment variable. If not set, defaults to
-/// `~/.codex`.
+/// WitLex (D363): what the engine says when it is started without a home folder.
+const CODEX_HOME_NOT_SET: &str = "CODEX_HOME is not set. WitLex's engine doesn't use another program's folder; set CODEX_HOME to a folder of its own.";
+
+/// Returns the path to the Codex configuration directory, which is specified
+/// by the `CODEX_HOME` environment variable.
 ///
 /// - If `CODEX_HOME` is set, the value must exist and be a directory. The
 ///   value will be canonicalized and this function will Err otherwise.
-/// - If `CODEX_HOME` is not set, this function does not verify that the
-///   directory exists.
+/// - WitLex (D363): if `CODEX_HOME` is not set, this function will Err. Upstream
+///   defaults to `~/.codex`, which is the folder of the person's own Codex.
 pub fn find_codex_home() -> std::io::Result<AbsolutePathBuf> {
     let codex_home_env = std::env::var("CODEX_HOME")
         .ok()
@@ -18,8 +19,6 @@ pub fn find_codex_home() -> std::io::Result<AbsolutePathBuf> {
 }
 
 fn find_codex_home_from_env(codex_home_env: Option<&str>) -> std::io::Result<AbsolutePathBuf> {
-    // Honor the `CODEX_HOME` environment variable when it is set to allow users
-    // (and tests) to override the default location.
     match codex_home_env {
         Some(val) => {
             let path = PathBuf::from(val);
@@ -49,24 +48,18 @@ fn find_codex_home_from_env(codex_home_env: Option<&str>) -> std::io::Result<Abs
                 AbsolutePathBuf::from_absolute_path(canonical)
             }
         }
-        None => {
-            let mut p = home_dir().ok_or_else(|| {
-                std::io::Error::new(
-                    std::io::ErrorKind::NotFound,
-                    "Could not find home directory",
-                )
-            })?;
-            p.push(".codex");
-            AbsolutePathBuf::from_absolute_path(p)
-        }
+        None => Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            CODEX_HOME_NOT_SET,
+        )),
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::CODEX_HOME_NOT_SET;
     use super::find_codex_home_from_env;
     use codex_utils_absolute_path::AbsolutePathBuf;
-    use dirs::home_dir;
     use pretty_assertions::assert_eq;
     use std::fs;
     use std::io::ErrorKind;
@@ -123,12 +116,9 @@ mod tests {
     }
 
     #[test]
-    fn find_codex_home_without_env_uses_default_home_dir() {
-        let resolved =
-            find_codex_home_from_env(/*codex_home_env*/ None).expect("default CODEX_HOME");
-        let mut expected = home_dir().expect("home dir");
-        expected.push(".codex");
-        let expected = AbsolutePathBuf::from_absolute_path(expected).expect("absolute home");
-        assert_eq!(resolved, expected);
+    fn find_codex_home_without_env_is_fatal() {
+        let err = find_codex_home_from_env(/*codex_home_env*/ None).expect_err("no CODEX_HOME");
+        assert_eq!(err.kind(), ErrorKind::NotFound);
+        assert_eq!(err.to_string(), CODEX_HOME_NOT_SET);
     }
 }

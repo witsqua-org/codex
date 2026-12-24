@@ -506,47 +506,52 @@ async fn sandbox_executable_requires_local_stdio_and_a_full_cli() -> anyhow::Res
     // Use a probe-capable CLI so remote/HTTP exclusions cannot pass merely
     // because the supplied executable lacks the sandbox capability.
     let executable = codex_utils_cargo_bin::cargo_bin("codex")?;
+    let stdio = serde_json::json!({"command": "mcp", "env": {"CODEX_HOME": "/home"}});
     for (server, runtime_environment, path, expected) in [
         (
-            serde_json::json!({"command": "mcp"}),
+            stdio.clone(),
             "local",
             Some(executable.clone()),
             Some(AbsolutePathBuf::from_absolute_path_checked(&executable)?),
         ),
-        // The Rust test harness accepts `sandbox --help`, but must not be
-        // advertised as a sandbox launcher: it lacks `--sandbox-state-json`.
+        (
+            serde_json::json!({"command": "mcp", "env_vars": ["CODEX_HOME"]}),
+            "local",
+            Some(executable.clone()),
+            Some(AbsolutePathBuf::from_absolute_path_checked(&executable)?),
+        ),
+        // WitLex (D363): the launcher stops without `CODEX_HOME`, so it is not offered then.
         (
             serde_json::json!({"command": "mcp"}),
             "local",
-            Some(std::env::current_exe()?),
+            Some(executable.clone()),
             None,
         ),
-        (serde_json::json!({"command": "mcp"}), "local", None, None),
+        (
+            serde_json::json!({"command": "mcp", "env": {"CODEX_HOME": ""}, "env_vars": ["CODEX_HOME"]}),
+            "local",
+            Some(executable.clone()),
+            None,
+        ),
+        // The Rust test harness accepts `sandbox --help`, but must not be
+        // advertised as a sandbox launcher: it lacks `--sandbox-state-json`.
+        (stdio.clone(), "local", Some(std::env::current_exe()?), None),
+        (stdio.clone(), "local", None, None),
         #[cfg(unix)]
         (
-            serde_json::json!({"command": "mcp"}),
+            stdio.clone(),
             "local",
             Some(std::ffi::OsStr::from_bytes(b"/non-utf8-\xff/codex").into()),
             None,
         ),
+        (stdio.clone(), "local", Some("codex".into()), None),
         (
-            serde_json::json!({"command": "mcp"}),
-            "local",
-            Some("codex".into()),
-            None,
-        ),
-        (
-            serde_json::json!({"command": "mcp", "environment_id": "remote"}),
+            serde_json::json!({"command": "mcp", "environment_id": "remote", "env": {"CODEX_HOME": "/home"}}),
             "remote",
             Some(executable.clone()),
             None,
         ),
-        (
-            serde_json::json!({"command": "mcp"}),
-            "remote",
-            Some(executable.clone()),
-            None,
-        ),
+        (stdio.clone(), "remote", Some(executable.clone()), None),
         (
             serde_json::json!({"url": "http://127.0.0.1:8080/mcp"}),
             "local",

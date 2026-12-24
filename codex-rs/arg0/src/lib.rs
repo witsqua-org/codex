@@ -163,14 +163,24 @@ pub fn arg0_dispatch() -> Option<Arg0PathEntryGuard> {
         std::process::exit(exit_code);
     }
 
+    // WitLex (D363): without a home folder of its own the engine stops here, before it reads or
+    // writes any. The helpers above don't use one, and some are started without `CODEX_HOME`.
+    let codex_home = match find_codex_home() {
+        Ok(codex_home) => codex_home,
+        Err(err) => {
+            eprintln!("Error: {err}");
+            std::process::exit(1);
+        }
+    };
+
     // This modifies the environment, which is not thread-safe, so do this
     // before creating any threads/the Tokio runtime.
-    load_dotenv();
+    load_dotenv(&codex_home);
 
     let (path_entry_guard, updated_path_env_var) = prepare_path_env_var_with_aliases(
         InstallContext::current(),
         std::env::var_os("PATH"),
-        prepare_path_entry_for_codex_aliases,
+        |existing_path| prepare_path_entry_for_codex_aliases(&codex_home, existing_path),
     );
     if let Some(updated_path_env_var) = updated_path_env_var {
         // It is safe to call set_var() because our process is single-threaded at
@@ -211,7 +221,7 @@ fn prepare_path_env_var_with_aliases(
 /// `codex-linux-sandbox` we *directly* execute
 /// [`codex_linux_sandbox::run_main`] (which never returns). Otherwise we:
 ///
-/// 1.  Load `.env` values from `~/.codex/.env` before creating any threads.
+/// 1.  Load `.env` values from `$CODEX_HOME/.env` before creating any threads.
 /// 2.  Spawn a main runtime thread with a controlled stack size.
 /// 3.  Construct a Tokio multi-thread runtime.
 /// 4.  Capture the current executable path and derive the
@@ -310,14 +320,13 @@ fn build_runtime() -> anyhow::Result<tokio::runtime::Runtime> {
 
 const ILLEGAL_ENV_VAR_PREFIX: &str = "CODEX_";
 
-/// Load env vars from ~/.codex/.env.
+/// Load env vars from `$CODEX_HOME/.env`.
 ///
 /// Security: Do not allow `.env` files to create or modify any variables
 /// with names starting with `CODEX_`.
-fn load_dotenv() {
-    if let Ok(codex_home) = find_codex_home()
-        && let dotenv_path = codex_home.join(".env")
-        && dotenv_path.is_file()
+fn load_dotenv(codex_home: &Path) {
+    let dotenv_path = codex_home.join(".env");
+    if dotenv_path.is_file()
         && let Ok(iter) = dotenvy::from_path_iter(dotenv_path)
     {
         set_filtered(iter);
@@ -361,13 +370,13 @@ where
 ///
 /// IMPORTANT: Callers must update PATH before multiple threads are spawned.
 fn prepare_path_entry_for_codex_aliases(
+    codex_home: &Path,
     existing_path: Option<OsString>,
 ) -> std::io::Result<(Arg0PathEntryGuard, OsString)> {
-    let codex_home = find_codex_home()?;
     #[cfg(not(debug_assertions))]
-    validate_codex_home_for_aliases(&codex_home, &std::env::temp_dir())?;
+    validate_codex_home_for_aliases(codex_home, &std::env::temp_dir())?;
 
-    prepare_aliases_in_home(&codex_home, existing_path)
+    prepare_aliases_in_home(codex_home, existing_path)
 }
 
 #[cfg(any(not(debug_assertions), test))]

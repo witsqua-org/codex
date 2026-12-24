@@ -26,7 +26,9 @@ policies; new consumers should prefer `codex/sandbox-state`.
 Launcher metadata is currently available only for local stdio servers. An HTTP
 endpoint, including loopback, or a remote executor does not establish a shared
 filesystem with the harness. Codex omits the launcher when its path is unknown,
-not representable as UTF-8, or fails the cached capability probe. Absence does not
+not representable as UTF-8, or fails the cached capability probe. WitLex (D363) also
+omits it for a server whose own `env` or `env_vars` does not give it `CODEX_HOME`,
+since the launcher does not start without one. Absence does not
 authorize a PATH search or unsandboxed fallback. Servers that require a launcher
 must fail closed or require an explicit operator opt-out.
 
