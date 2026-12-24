@@ -106,6 +106,28 @@ fn truncate_mcp_tool_result_keeps_small_metadata_beside_readable_text() {
 }
 
 #[test]
+fn truncate_mcp_tool_result_names_an_image_and_keeps_the_text_beside_it() {
+    let result = CallToolResult {
+        content: vec![
+            serde_json::json!({"type": "text", "text": "page 3 of 12"}),
+            serde_json::json!({"type": "image", "data": "A".repeat(2_000), "mimeType": "image/png"}),
+        ],
+        ..large_text_result(serde_json::json!({"k": "v"}))
+    };
+
+    let truncated = truncate_mcp_tool_result(&result, /*max_bytes*/ 1024).into_owned();
+
+    assert_eq!(
+        truncated.content,
+        vec![serde_json::json!({
+            "type": "text",
+            "text": "Truncated tool output:\npage 3 of 12\n<image content omitted because of its size>",
+        })]
+    );
+    assert_eq!(truncated.meta, result.meta);
+}
+
+#[test]
 fn truncate_mcp_tool_result_drops_large_metadata_whole() {
     let max_bytes = 1024;
     let meta = serde_json::json!({"k": "m".repeat(max_bytes / 4 - 7)});

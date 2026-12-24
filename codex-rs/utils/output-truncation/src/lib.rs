@@ -122,14 +122,18 @@ pub fn truncate_mcp_tool_result(
         })
         .cloned();
 
-    // Keep plain output recognizable after truncation. Rich results retain their
-    // serialized preview so history can distinguish them from plain output.
+    // Keep plain output recognizable after truncation, with an image named rather than cut:
+    // a part of its data shows nothing. Other rich results retain their serialized preview so
+    // history can distinguish them from plain output.
     if result.is_error != Some(true)
         && result.structured_content.is_none()
         && let Some(blocks) = result
             .content
             .iter()
-            .map(plain_output_text)
+            .map(|block| match block["type"].as_str() {
+                Some("image") => Some("<image content omitted because of its size>"),
+                _ => plain_output_text(block),
+            })
             .collect::<Option<Vec<_>>>()
         && blocks.iter().any(|text| !text.is_empty())
     {
