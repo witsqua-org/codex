@@ -983,6 +983,14 @@ client_request_definitions! {
         serialization: None,
         response: v2::ThreadMetadataListResponse,
     },
+    #[experimental("thread/modelInput/list")]
+    // WitLex (D361)
+    ThreadModelInputList => "thread/modelInput/list" {
+        params: v2::ThreadModelInputListParams,
+        // Explicitly concurrent: this primarily reads append-only rollout storage.
+        serialization: None,
+        response: v2::ThreadModelInputListResponse,
+    },
     ThreadItemsList => "thread/items/list" {
         params: v2::ThreadItemsListParams,
         inspect_params: true,

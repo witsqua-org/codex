@@ -6,6 +6,7 @@ mod history_revision;
 mod list_threads;
 mod live_writer;
 mod model_context;
+mod model_input;
 mod move_thread_to_section;
 mod original_history;
 mod paginated_fork;

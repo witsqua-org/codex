@@ -1760,6 +1760,9 @@ impl MessageProcessor {
             ClientRequest::ThreadMetadataList { params, .. } => {
                 self.thread_processor.thread_metadata_list(params).await
             }
+            ClientRequest::ThreadModelInputList { params, .. } => {
+                self.thread_processor.thread_model_input_list(params).await
+            }
             ClientRequest::ThreadItemsList { params, .. } => {
                 self.thread_processor
                     .thread_items_list(&request_id, params)

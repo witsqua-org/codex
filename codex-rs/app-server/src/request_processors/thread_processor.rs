@@ -41,6 +41,7 @@ use codex_app_server_protocol::ThreadItemsListCursor;
 use codex_app_server_protocol::ThreadItemsListPage;
 use codex_app_server_protocol::ThreadListRows;
 use codex_app_server_protocol::ThreadMetadataListParams;
+use codex_app_server_protocol::ThreadModelInputListParams;
 use codex_app_server_protocol::ThreadRevertParams;
 use codex_app_server_protocol::ThreadRevertResponse;
 use codex_app_server_protocol::ThreadRevertedNotification;
@@ -1087,6 +1088,19 @@ impl ThreadRequestProcessor {
             .ok_or_else(|| unsupported_thread_store_operation("list_metadata"))?;
         self.turn_cache
             .list(store, params)
+            .await
+            .map(|response| Some(response.into()))
+            .map_err(paginated_history_list_error)
+    }
+
+    /// WitLex (D361)
+    pub(crate) async fn thread_model_input_list(
+        &self,
+        params: ThreadModelInputListParams,
+    ) -> Result<Option<ClientResponsePayload>, JSONRPCErrorError> {
+        self.local_store()
+            .ok_or_else(|| unsupported_thread_store_operation("list_model_input"))?
+            .list_model_input(params)
             .await
             .map(|response| Some(response.into()))
             .map_err(paginated_history_list_error)

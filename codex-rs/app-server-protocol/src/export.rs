@@ -58,6 +58,8 @@ const EXPERIMENTAL_CLIENT_METHOD_DEPENDENCY_TYPES: &[&str] = &[
     "RemoteControlClientsListOrder",
     "ThreadBackgroundTerminal",
     "ThreadGuardianAssessment",
+    "ThreadModelInput",
+    "ThreadModelInputPart",
     "ThreadSearchOccurrence",
     "ThreadSearchTextRange",
     "TurnSettingsUpdateStatus",
