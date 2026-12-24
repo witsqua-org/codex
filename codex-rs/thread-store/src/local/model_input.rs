@@ -91,10 +91,10 @@ fn scan_blocking(
                 continue;
             };
             match line.item {
-                RolloutItem::SessionMeta(_) => break,
                 RolloutItem::EventMsg { event, .. } => {
-                    if params.after_turn_id.is_some()
-                        && ended_turn(&event) == params.after_turn_id.as_deref()
+                    // Not its end: a hook of its own may finish after a newer turn has started.
+                    if let EventMsg::TurnStarted(started) = event
+                        && Some(&started.turn_id) == params.from_turn_id.as_ref()
                     {
                         continued = true;
                         break 'segments;
@@ -122,8 +122,10 @@ fn scan_blocking(
                         ..typed("compacted")
                     }),
                 },
-                // Not given to the model: what it was given of them is an item of its own.
-                RolloutItem::DynamicToolsUpdated { .. }
+                // Not given to the model: what it was given of them is an item of its own. A session's description also
+                // stands within the file, after a change to it and in what a branch copied.
+                RolloutItem::SessionMeta(_)
+                | RolloutItem::DynamicToolsUpdated { .. }
                 | RolloutItem::InterAgentCommunicationMetadata { .. }
                 | RolloutItem::TurnContext(_)
                 | RolloutItem::TokenUsageRecord(_)
@@ -186,14 +188,6 @@ fn tool_name(namespace: Option<&str>, name: &str) -> String {
     match namespace {
         Some(namespace) => format!("{namespace}/{name}"),
         None => name.to_owned(),
-    }
-}
-
-fn ended_turn(event: &EventMsg) -> Option<&str> {
-    match event {
-        EventMsg::TurnComplete(event) => Some(&event.turn_id),
-        EventMsg::TurnAborted(event) => event.turn_id.as_deref(),
-        _ => None,
     }
 }
 

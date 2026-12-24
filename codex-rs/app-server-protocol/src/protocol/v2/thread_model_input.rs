@@ -11,9 +11,10 @@ use serde::Serialize;
 #[ts(export_to = "v2/")]
 pub struct ThreadModelInputListParams {
     pub thread_id: String,
-    /// Leave out what was recorded up to the end of this turn.
+    /// Leave out what was recorded before this turn started. The turn itself is listed again: another may have started
+    /// before it ended, so that what stands before its end is not all its own.
     #[ts(optional = nullable)]
-    pub after_turn_id: Option<String>,
+    pub from_turn_id: Option<String>,
     /// Kinds of message parts whose text is wanted. Of all others only the length is given.
     #[serde(default)]
     pub text_kinds: Vec<String>,
@@ -25,7 +26,7 @@ pub struct ThreadModelInputListParams {
 pub struct ThreadModelInputListResponse {
     /// In the order recorded, oldest first.
     pub data: Vec<ThreadModelInput>,
-    /// Whether `afterTurnId` was found, so that `data` begins after it. Otherwise it is all there is.
+    /// Whether `fromTurnId` was found, so that `data` begins there. Otherwise it is all there is.
     pub continued: bool,
 }
 

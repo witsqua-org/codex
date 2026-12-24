@@ -64,11 +64,22 @@ fn completed(turn: &str) -> Value {
     json!({"type": "event_msg", "payload": {"type": "task_complete", "turn_id": turn, "last_agent_message": null}})
 }
 
-async fn list(home: &Path, after: Option<&str>) -> ThreadStoreResult<Value> {
+fn started(turn: &str) -> Value {
+    json!({"type": "event_msg", "payload": {"type": "task_started", "turn_id": turn, "model_context_window": null}})
+}
+
+fn turns(response: &Value) -> Vec<Value> {
+    told(response)
+        .iter()
+        .map(|entry| entry["turnId"].clone())
+        .collect()
+}
+
+async fn list(home: &Path, from: Option<&str>) -> ThreadStoreResult<Value> {
     LocalThreadStore::new(test_config(home), /*state_db*/ None)
         .list_model_input(ThreadModelInputListParams {
             thread_id: THREAD.to_string(),
-            after_turn_id: after.map(str::to_owned),
+            from_turn_id: from.map(str::to_owned),
             text_kinds: vec!["additional_content.goal_objective".to_owned()],
         })
         .await
@@ -193,36 +204,101 @@ async fn what_cannot_be_read_or_is_not_known_is_listed_as_such() {
 }
 
 #[tokio::test]
-async fn begins_after_a_turn_that_is_there() {
+async fn begins_with_a_turn_that_is_there() {
     let home = TempDir::new().expect("temp dir");
     rollout(
         home.path(),
         THREAD,
         /*second*/ 0,
         &[
+            started("turn-1"),
             said("turn-1", "one"),
             completed("turn-1"),
+            started("turn-2"),
             said("turn-2", "two"),
             completed("turn-2"),
+            started("turn-3"),
+            said("turn-3", "three"),
         ],
     );
-    let turns = |response: &Value| -> Vec<Value> {
-        told(response)
-            .iter()
-            .map(|entry| entry["turnId"].clone())
-            .collect()
-    };
 
-    let after = list(home.path(), Some("turn-1")).await.expect("list");
+    let from = list(home.path(), Some("turn-2")).await.expect("list");
     assert_eq!(
-        (turns(&after), &after["continued"]),
-        (vec![json!("turn-2")], &json!(true))
+        (turns(&from), &from["continued"]),
+        (vec![json!("turn-2"), json!("turn-3")], &json!(true))
     );
 
     let gone = list(home.path(), Some("taken back")).await.expect("list");
     assert_eq!(
         (turns(&gone), &gone["continued"]),
-        (vec![json!("turn-1"), json!("turn-2")], &json!(false))
+        (
+            vec![json!("turn-1"), json!("turn-2"), json!("turn-3")],
+            &json!(false)
+        )
+    );
+}
+
+#[tokio::test]
+async fn a_turn_that_started_before_the_named_one_ended_is_listed_whole() {
+    let home = TempDir::new().expect("temp dir");
+    rollout(
+        home.path(),
+        THREAD,
+        /*second*/ 0,
+        &[
+            started("turn-1"),
+            said("turn-1", "one"),
+            started("turn-2"),
+            said("turn-2", "two"),
+            message(
+                "turn-2",
+                "developer",
+                &[(
+                    "hooks.additional_context",
+                    "a hook",
+                    json!({"type": "harness", "hook": true}),
+                )],
+            ),
+            // A stop hook of the first turn took its time.
+            completed("turn-1"),
+            completed("turn-2"),
+        ],
+    );
+
+    assert_eq!(
+        told(&list(home.path(), Some("turn-1")).await.expect("list")),
+        vec![
+            json!({"type": "message", "role": "user", "turnId": "turn-1", "parts": [{"kind": "user.text", "length": 3}]}),
+            json!({"type": "message", "role": "user", "turnId": "turn-2", "parts": [{"kind": "user.text", "length": 3}]}),
+            json!({"type": "message", "role": "developer", "turnId": "turn-2", "parts": [{"kind": "hooks.additional_context", "fromHook": true, "length": 6}]}),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_session_description_within_the_file_hides_nothing_before_it() {
+    let home = TempDir::new().expect("temp dir");
+    let path = rollout(
+        home.path(),
+        THREAD,
+        /*second*/ 0,
+        &[said("turn-1", "one")],
+    );
+    let text = std::fs::read_to_string(&path).expect("read session file");
+    let mut head: Value =
+        serde_json::from_str(text.lines().next().expect("first line")).expect("parse session meta");
+    head["ordinal"] = json!(2);
+    let mut after = said("turn-1", "two more");
+    after["timestamp"] = json!("2025-01-03T13:00:01Z");
+    after["ordinal"] = json!(3);
+    std::fs::write(&path, format!("{text}{head}\n{after}\n")).expect("append lines");
+
+    assert_eq!(
+        told(&list(home.path(), None).await.expect("list")),
+        vec![
+            json!({"type": "message", "role": "user", "turnId": "turn-1", "parts": [{"kind": "user.text", "length": 3}]}),
+            json!({"type": "message", "role": "user", "turnId": "turn-1", "parts": [{"kind": "user.text", "length": 8}]}),
+        ]
     );
 }
 
@@ -286,12 +362,10 @@ async fn a_branch_begins_with_what_it_took_from_its_source() {
     head["payload"]["history_base"] = json!({"thread_id": source.to_string(), "end_ordinal_exclusive": 3, "end_byte_offset": end});
     std::fs::write(&path, format!("{head}\n{rest}")).expect("write history base");
 
-    let turns: Vec<_> = told(&list(home.path(), None).await.expect("list"))
-        .iter()
-        .map(|entry| entry["turnId"].clone())
-        .collect();
-
-    assert_eq!(turns, ["turn-1", "turn-3"]);
+    assert_eq!(
+        turns(&list(home.path(), None).await.expect("list")),
+        ["turn-1", "turn-3"]
+    );
 }
 
 #[tokio::test]
