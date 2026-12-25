@@ -333,6 +333,14 @@ pub(crate) fn sanitize_response_item_for_memories(item: &ResponseItem) -> Option
 
     let mut item = item.clone();
     item.clear_encrypted_content();
+    // WitLex (D361): only its own labels stand on a call's output. They are for the session file, not for a request, and
+    // the whole item becomes text of the memory prompt.
+    if matches!(
+        item,
+        ResponseItem::FunctionCallOutput { .. } | ResponseItem::CustomToolCallOutput { .. }
+    ) {
+        item.clear_content_item_metadata();
+    }
     if let ResponseItem::Message {
         role,
         content,

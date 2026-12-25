@@ -701,6 +701,48 @@ mod tests {
         assert!(serialized.contains("[REDACTED_SECRET]"));
     }
 
+    /// WitLex (D361): the session file says who answered a call in the tool's place; the memory prompt does not.
+    #[test]
+    fn leaves_out_who_answered_a_call_in_the_tools_place() {
+        let answered = |source: serde_json::Value| {
+            let item: ResponseItem = serde_json::from_value(serde_json::json!({
+                "type": "function_call_output", "call_id": "call", "output": "unsupported call: x",
+                "internal_chat_message_metadata_passthrough": {
+                    "turn_id": "turn", "content_item_metadata": source,
+                },
+            }))
+            .expect("item");
+            RolloutItem::ResponseItem(item.into())
+        };
+        let plain = answered(serde_json::Value::Null);
+        for hook in [false, true] {
+            let labelled =
+                answered(serde_json::json!([{"provenance": {"type": "harness", "hook": hook}}]));
+            assert_ne!(
+                serde_json::to_value(&labelled).expect("item"),
+                serde_json::to_value(&plain).expect("item")
+            );
+            assert_eq!(
+                job::serialize_filtered_rollout_response_items(std::slice::from_ref(&labelled))
+                    .expect("serialize"),
+                job::serialize_filtered_rollout_response_items(std::slice::from_ref(&plain))
+                    .expect("serialize")
+            );
+            assert_eq!(
+                crate::rollout_input::serialize_tiered_input(
+                    &[labelled],
+                    /*token_limit*/ 10_000
+                )
+                .expect("serialize"),
+                crate::rollout_input::serialize_tiered_input(
+                    std::slice::from_ref(&plain),
+                    /*token_limit*/ 10_000
+                )
+                .expect("serialize")
+            );
+        }
+    }
+
     #[test]
     fn serializes_inter_agent_communications_for_memory() {
         let plaintext = InterAgentCommunication::new(
