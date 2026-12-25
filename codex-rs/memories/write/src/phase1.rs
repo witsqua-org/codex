@@ -8,7 +8,6 @@ use crate::phase1_output::output_schema;
 use crate::rollout_input::sanitize_response_item_for_memories;
 use crate::runtime::MemoryStartupContext;
 use crate::runtime::StageOneRequestContext;
-use codex_config::types::MemoriesConfig;
 use codex_core::Prompt;
 use codex_core::config::Config;
 use codex_protocol::MemoryVersion;
@@ -56,7 +55,7 @@ pub async fn run(context: Arc<MemoryStartupContext>, config: Arc<Config>) {
     let _phase_one_e2e_timer = stage_one_context.start_timer(MEMORY_PHASE_ONE_E2E_MS);
 
     // 1. Claim startup job.
-    let Some(claimed_candidates) = claim_startup_jobs(context.as_ref(), &config.memories).await
+    let Some(claimed_candidates) = claim_startup_jobs(context.as_ref(), config.as_ref()).await
     else {
         return;
     };
@@ -117,8 +116,9 @@ pub async fn prune(context: &MemoryStartupContext, config: &Config) {
 
 async fn claim_startup_jobs(
     context: &MemoryStartupContext,
-    memories_config: &MemoriesConfig,
+    config: &Config,
 ) -> Option<Vec<codex_state::Stage1JobClaim>> {
+    let memories_config = &config.memories;
     let Some(state_db) = context.memory_store().await else {
         // This should not happen.
         warn!("state db unavailable while claiming phase-1 startup jobs; skipping");
@@ -129,6 +129,8 @@ async fn claim_startup_jobs(
         .iter()
         .map(ToString::to_string)
         .collect::<Vec<_>>();
+    // WitLex (D370): a thread whose provider is not configured cannot be resumed, so nothing of it is sent for a memory.
+    let allowed_model_providers = config.model_providers.keys().cloned().collect::<Vec<_>>();
 
     match state_db
         .claim_stage1_jobs_for_startup(
@@ -139,6 +141,7 @@ async fn claim_startup_jobs(
                 max_age_days: memories_config.max_rollout_age_days,
                 min_rollout_idle_hours: memories_config.min_rollout_idle_hours,
                 allowed_sources: allowed_sources.as_slice(),
+                allowed_model_providers: allowed_model_providers.as_slice(),
                 lease_seconds: crate::stage_one::JOB_LEASE_SECONDS,
             },
         )

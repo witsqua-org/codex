@@ -917,9 +917,19 @@ async fn run_memory_phase_one_model_request_test(
         .codex
         .state_db()
         .ok_or_else(|| anyhow::anyhow!("state db should be enabled for memory startup test"))?;
+    // WitLex (D370): newer, so it would be taken first. The one request below is of the other chat.
+    seed_stage1_candidate(
+        db.as_ref(),
+        home.path(),
+        "not-configured",
+        chrono::Utc::now() - chrono::Duration::hours(1),
+        "elsewhere",
+    )
+    .await?;
     let source_id = seed_stage1_candidate(
         db.as_ref(),
         home.path(),
+        &test.config.model_provider_id,
         chrono::Utc::now() - chrono::Duration::hours(2),
         "startup-models",
     )
@@ -1411,6 +1421,7 @@ async fn seed_stage1_output(
 async fn seed_stage1_candidate(
     db: &codex_state::StateRuntime,
     codex_home: &Path,
+    model_provider: &str,
     updated_at: chrono::DateTime<chrono::Utc>,
     rollout_slug: &str,
 ) -> anyhow::Result<ThreadId> {
@@ -1455,9 +1466,9 @@ async fn seed_stage1_candidate(
         SessionSource::Cli,
     )
     .with_cwd(codex_home.join(format!("workspace-{rollout_slug}")))
-    .with_model_provider(Some("test-provider".to_string()))
+    .with_model_provider(Some(model_provider.to_string()))
     .with_git_branch(Some(format!("branch-{rollout_slug}")));
-    let mut metadata = metadata_builder.build("test-provider");
+    let mut metadata = metadata_builder.build(model_provider);
     metadata.preview = Some("remember this startup test conversation".to_string());
     metadata.first_user_message = metadata.preview.clone();
     db.upsert_thread(&metadata).await?;

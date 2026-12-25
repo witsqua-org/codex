@@ -42,6 +42,7 @@ async fn dual_write_runs_both_versions_until_v2_is_selected() -> anyhow::Result<
         let source = seed_stage1_candidate(
             &db,
             home.path(),
+            &test.config.model_provider_id,
             chrono::Utc::now() - chrono::Duration::hours(2),
             "dual-write",
         )

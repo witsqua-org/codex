@@ -48,6 +48,8 @@ pub struct Stage1StartupClaimParams<'a> {
     pub max_age_days: i64,
     pub min_rollout_idle_hours: i64,
     pub allowed_sources: &'a [String],
+    /// WitLex (D370): only threads saved with one of these; like `allowed_sources`, empty means any.
+    pub allowed_model_providers: &'a [String],
     pub lease_seconds: i64,
 }
 

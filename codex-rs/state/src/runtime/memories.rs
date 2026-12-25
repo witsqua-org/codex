@@ -140,6 +140,7 @@ WHERE kind = ? AND job_key = ?
     /// Query behavior:
     /// - starts from `threads` filtered to active threads and allowed sources
     ///   (`push_thread_filters`)
+    /// - excludes threads saved with a provider outside `allowed_model_providers`
     /// - excludes threads with `memory_mode != 'enabled'`
     /// - excludes the current thread id
     /// - keeps only threads whose millisecond `updated_at` is in the age window
@@ -161,6 +162,7 @@ WHERE kind = ? AND job_key = ?
             max_age_days,
             min_rollout_idle_hours,
             allowed_sources,
+            allowed_model_providers,
             lease_seconds,
         } = params;
         if scan_limit == 0 || max_claimed == 0 {
@@ -231,7 +233,7 @@ FROM threads
                 included_thread_ids: None,
                 archived_only: false,
                 allowed_sources,
-                model_providers: None,
+                model_providers: Some(allowed_model_providers),
                 cwd_filters: None,
                 section: None,
                 project_id: None,
@@ -2140,6 +2142,7 @@ mod tests {
                     max_age_days: 30,
                     min_rollout_idle_hours: 12,
                     allowed_sources: allowed_sources.as_slice(),
+                    allowed_model_providers: &[],
                     lease_seconds: 3600,
                 },
             )
@@ -2243,6 +2246,7 @@ mod tests {
                     max_age_days: 30,
                     min_rollout_idle_hours: 12,
                     allowed_sources: allowed_sources.as_slice(),
+                    allowed_model_providers: &[],
                     lease_seconds: 3600,
                 },
             )
@@ -2259,6 +2263,7 @@ mod tests {
                     max_age_days: 30,
                     min_rollout_idle_hours: 12,
                     allowed_sources: allowed_sources.as_slice(),
+                    allowed_model_providers: &[],
                     lease_seconds: 3600,
                 },
             )
@@ -2266,6 +2271,54 @@ mod tests {
             .expect("claim stage1 startup jobs with wider scan");
         assert_eq!(claims.len(), 1);
         assert_eq!(claims[0].thread.id, stale_thread_id);
+
+        let _ = tokio::fs::remove_dir_all(codex_home).await;
+    }
+
+    /// WitLex (D370)
+    #[tokio::test]
+    async fn claim_stage1_jobs_skips_threads_of_other_model_providers() {
+        let codex_home = unique_temp_dir();
+        let runtime = StateRuntime::init(
+            crate::SqliteConfig::new_for_testing(codex_home.as_path().abs()),
+            "test-provider".to_string(),
+        )
+        .await
+        .expect("initialize runtime");
+        let eligible_at = Utc::now() - Duration::hours(13);
+        let mut ids = Vec::new();
+        for provider in ["test-provider", "not-configured", ""] {
+            let id = ThreadId::from_string(&Uuid::new_v4().to_string()).expect("thread id");
+            let mut thread = test_thread_metadata(&codex_home, id, codex_home.join("workspace"));
+            thread.created_at = eligible_at;
+            thread.updated_at = eligible_at;
+            thread.model_provider = provider.to_string();
+            runtime.upsert_thread(&thread).await.expect("upsert thread");
+            ids.push(id);
+        }
+
+        let claims = runtime
+            .claim_stage1_jobs_for_startup(
+                ThreadId::from_string(&Uuid::new_v4().to_string()).expect("current thread id"),
+                Stage1StartupClaimParams {
+                    scan_limit: 10,
+                    max_claimed: 10,
+                    max_age_days: 30,
+                    min_rollout_idle_hours: 12,
+                    allowed_sources: &["cli".to_string()],
+                    allowed_model_providers: &["test-provider".to_string()],
+                    lease_seconds: 3600,
+                },
+            )
+            .await
+            .expect("claim stage1 startup jobs");
+        assert_eq!(
+            claims
+                .iter()
+                .map(|claim| claim.thread.id)
+                .collect::<Vec<_>>(),
+            vec![ids[0]]
+        );
 
         let _ = tokio::fs::remove_dir_all(codex_home).await;
     }
@@ -2348,6 +2401,7 @@ mod tests {
                     max_age_days: 30,
                     min_rollout_idle_hours: 12,
                     allowed_sources: allowed_sources.as_slice(),
+                    allowed_model_providers: &[],
                     lease_seconds: 3600,
                 },
             )
@@ -2567,6 +2621,7 @@ INSERT INTO jobs (
                     max_age_days: 30,
                     min_rollout_idle_hours: 12,
                     allowed_sources: allowed_sources.as_slice(),
+                    allowed_model_providers: &[],
                     lease_seconds: 3600,
                 },
             )
@@ -2601,6 +2656,7 @@ WHERE kind = 'memory_stage1'
                     max_age_days: 30,
                     min_rollout_idle_hours: 12,
                     allowed_sources: allowed_sources.as_slice(),
+                    allowed_model_providers: &[],
                     lease_seconds: 3600,
                 },
             )
@@ -2658,6 +2714,7 @@ WHERE kind = 'memory_stage1'
                     max_age_days: 30,
                     min_rollout_idle_hours: 12,
                     allowed_sources: allowed_sources.as_slice(),
+                    allowed_model_providers: &[],
                     lease_seconds: 3_600,
                 },
             )
@@ -2691,6 +2748,7 @@ WHERE kind = 'memory_stage1'
                     max_age_days: 30,
                     min_rollout_idle_hours: 12,
                     allowed_sources: allowed_sources.as_slice(),
+                    allowed_model_providers: &[],
                     lease_seconds: 3_600,
                 },
             )
