@@ -293,6 +293,54 @@ async fn filesystem_repair_preserves_existing_rollout_path() -> anyhow::Result<(
     Ok(())
 }
 
+/// WitLex (D370): a repaired row takes the provider its rollout names, and the default only when it names none.
+#[tokio::test]
+async fn read_repair_of_a_missing_row_never_leaves_the_provider_empty() -> anyhow::Result<()> {
+    assert_eq!(
+        repaired_provider(Some("saved-provider")).await?,
+        "saved-provider"
+    );
+    assert_eq!(repaired_provider(None).await?, "default-provider");
+    Ok(())
+}
+
+async fn repaired_provider(in_rollout: Option<&str>) -> anyhow::Result<String> {
+    let home = TempDir::new().expect("temp dir");
+    let thread_id = ThreadId::new();
+    let rollout_path = write_rollout_with_user_message(
+        home.path(),
+        thread_id,
+        "Saved",
+        ThreadHistoryMode::Legacy,
+    )?;
+    let saved = std::fs::read_to_string(&rollout_path)?;
+    let field = r#""model_provider":"test-provider""#;
+    assert!(saved.contains(field));
+    let provider = serde_json::to_string(&in_rollout)?;
+    std::fs::write(
+        &rollout_path,
+        saved.replace(field, &format!(r#""model_provider":{provider}"#)),
+    )?;
+    let runtime = codex_state::StateRuntime::init(
+        codex_state::SqliteConfig::new_for_testing(home.path().abs()),
+        "default-provider".to_string(),
+    )
+    .await?;
+
+    read_repair_rollout_path(
+        Some(runtime.as_ref()),
+        Some(thread_id),
+        /*archived_only*/ None,
+        rollout_path.as_path(),
+    )
+    .await;
+    let repaired = runtime
+        .get_thread(thread_id)
+        .await?
+        .expect("the row should be repaired");
+    Ok(repaired.model_provider)
+}
+
 #[tokio::test]
 async fn reconcile_rollout_preserves_existing_paginated_memory_mode() -> anyhow::Result<()> {
     let home = TempDir::new().expect("temp dir");

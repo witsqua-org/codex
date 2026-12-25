@@ -305,6 +305,11 @@ impl StateRuntime {
         Ok(runtime)
     }
 
+    /// WitLex (D370): the provider of a rollout that names none.
+    pub fn default_provider(&self) -> &str {
+        &self.default_provider
+    }
+
     /// Return the SQLite configuration for this runtime.
     pub fn sqlite(&self) -> &SqliteConfig {
         &self.sqlite

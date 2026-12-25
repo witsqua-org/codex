@@ -612,15 +612,11 @@ pub async fn read_repair_rollout_path(
     }
 
     // Rebuild missing or unreadable rows, or retry a failed update, from the rollout.
-    let default_provider = crate::list::read_session_meta_line(rollout_path)
-        .await
-        .ok()
-        .and_then(|meta| meta.meta.model_provider)
-        .unwrap_or_default();
+    // WitLex (D370): the default stands in only for a rollout that names no provider, as in the backfill.
     reconcile_rollout(
         Some(ctx),
         rollout_path,
-        default_provider.as_str(),
+        ctx.default_provider(),
         /*builder*/ None,
         &[],
         archived_only,
