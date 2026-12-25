@@ -1722,7 +1722,153 @@ async fn tool_search_surfaced_mcp_tool_errors_are_returned_to_model() -> Result<
         !output_text.contains("unsupported call"),
         "search-surfaced MCP calls should not fall through to unsupported call: {output_text}"
     );
+    // WitLex (D361): the server's words are not marked as the engine's.
+    assert_eq!(
+        test.recorded_output_source(tool_call_id).await?,
+        Value::Null
+    );
 
+    Ok(())
+}
+
+/// WitLex (D361): a call that the engine turns away before any tool runs is recorded as answered by the engine. What a
+/// tool answers, its refusals too, is not. No request says so, whatever the provider.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[test_case::test_case(true; "a provider that takes tool_search as a function")]
+#[test_case::test_case(false; "openai")]
+async fn calls_turned_away_before_any_tool_ran_are_recorded_as_the_engines(
+    search_as_function: bool,
+) -> Result<()> {
+    skip_if_no_network!(Ok(()));
+
+    let server = start_mock_server().await;
+    let mock = mount_sse_sequence(
+        &server,
+        vec![
+            sse(vec![
+                ev_response_created("resp-1"),
+                ev_function_call_with_namespace("call-unknown", "no_such", "tool", "{}"),
+                ev_function_call_with_namespace("call-misfit", "codex_app", "lookup", "{}"),
+                ev_completed("resp-1"),
+            ]),
+            sse(vec![
+                ev_response_created("resp-2"),
+                ev_function_call_with_namespace(
+                    "call-refused",
+                    "codex_app",
+                    "lookup",
+                    r#"{"mode":"create"}"#,
+                ),
+                ev_completed("resp-2"),
+            ]),
+            sse(vec![
+                ev_response_created("resp-3"),
+                ev_assistant_message("msg-1", "done"),
+                ev_completed("resp-3"),
+            ]),
+        ],
+    )
+    .await;
+    let dynamic_tool = DynamicToolSpec::Namespace(DynamicToolNamespaceSpec {
+        name: "codex_app".to_string(),
+        description: "The app's tools.".to_string(),
+        tools: vec![DynamicToolNamespaceTool::Function(
+            DynamicToolFunctionSpec {
+                name: "lookup".to_string(),
+                description: "Looks something up.".to_string(),
+                input_schema: json!({
+                    "type": "object",
+                    "properties": { "mode": { "type": "string" } },
+                    "required": ["mode"],
+                    "additionalProperties": false,
+                }),
+                output_schema: None,
+                defer_loading: true,
+            },
+        )],
+    });
+    let mut test = test_codex()
+        .with_config(move |config| {
+            configure_search_capable_model(config);
+            if search_as_function {
+                config.model_provider.name = "Another provider".to_string();
+                config.model_provider.capabilities =
+                    Some(codex_model_provider_info::ModelProviderCapabilities {
+                        client_tool_search_as_function: Some(true),
+                        ..Default::default()
+                    });
+            }
+        })
+        .build_with_auto_env(&server)
+        .await?;
+    let new_thread = test
+        .thread_manager
+        .start_thread(StartThreadOptions {
+            dynamic_tools: vec![dynamic_tool],
+            ..StartThreadOptions::new(test.config.clone())
+        })
+        .await?;
+    test.codex = new_thread.thread;
+    test.session_configured = new_thread.session_configured;
+    test.codex
+        .start_or_steer_turn(TurnInputRequest::user_input(vec![UserInput::Text {
+            text: "Look it up".to_string(),
+            text_elements: Vec::new(),
+        }]))
+        .await?;
+    loop {
+        match wait_for_event(&test.codex, |event| {
+            matches!(
+                event,
+                EventMsg::DynamicToolCallRequest(_) | EventMsg::TurnComplete(_)
+            )
+        })
+        .await
+        {
+            EventMsg::DynamicToolCallRequest(request) => {
+                test.codex
+                    .submit(Op::DynamicToolResponse {
+                        id: request.call_id,
+                        response: DynamicToolResponse {
+                            content_items: vec![DynamicToolCallOutputContentItem::InputText {
+                                text: "refused by the app".to_string(),
+                            }],
+                            success: false,
+                        },
+                    })
+                    .await?;
+            }
+            _ => break,
+        }
+    }
+
+    let requests = mock.requests();
+    assert_eq!(requests.len(), 3);
+    let engine = json!({"type": "harness", "hook": false});
+    let unknown = requests[2].function_call_output("call-unknown");
+    assert_eq!(unknown["output"], "unsupported call: no_suchtool");
+    assert_eq!(test.recorded_output_source("call-unknown").await?, engine);
+    let misfit = requests[2].function_call_output("call-misfit");
+    let misfit_source = test.recorded_output_source("call-misfit").await?;
+    if search_as_function {
+        let text = misfit["output"].as_str().expect("the engine's words");
+        assert!(text.starts_with("`arguments` is missing the required `mode`"));
+        assert_eq!(misfit_source, engine);
+    } else {
+        // Given to the tool, as upstream does.
+        assert_eq!(misfit_source, Value::Null);
+    }
+    assert_eq!(
+        test.recorded_output_source("call-refused").await?,
+        Value::Null
+    );
+    for request in &requests {
+        let input = request.body_json()["input"].to_string();
+        assert!(!input.contains("content_item_metadata") && !input.contains("provenance"));
+        if search_as_function {
+            assert!(!input.contains("internal_chat_message_metadata_passthrough"));
+        }
+    }
     Ok(())
 }
 

@@ -40,6 +40,7 @@ use codex_extension_api::ToolCallOutcome;
 use codex_extension_api::ToolPolicy;
 use codex_history::CodexHarnessMetadata;
 use codex_history::ResponseItemEnvelope;
+use codex_protocol::models::ContentItemMetadata;
 use codex_protocol::models::FunctionCallOutputPayload;
 use codex_protocol::models::ResponseInputItem;
 use codex_protocol::models::ResponseItem;
@@ -860,6 +861,7 @@ impl ToolRegistry {
         let registered_tool = match self.registered_tool(&tool_name) {
             Some(tool) => tool,
             None => {
+                note_answered_by(call_state.as_deref(), ContentItemMetadata::harness());
                 let message = unsupported_tool_call_message(&invocation.payload, &tool_name);
                 let log_payload = tool_log_payload(&invocation.payload, &invocation.source);
                 let mut tool_result_tags = Vec::with_capacity(2);
@@ -956,7 +958,7 @@ impl ToolRegistry {
         {
             Ok(()) => {}
             Err(PreToolUseError::Blocked(message)) => {
-                note_answered_by_hook(call_state.as_deref());
+                note_answered_by(call_state.as_deref(), ContentItemMetadata::command_hook());
                 if tool.is_builtin_control_tool() {
                     let mut analytics = ControlToolCallGuard::new(&invocation);
                     analytics.finish(ControlToolCallStatus::Rejected);
@@ -1165,7 +1167,10 @@ impl ToolRegistry {
             Ok(mut result) => {
                 if let Some(outcome) = post_tool_use_outcome {
                     if outcome.should_block || outcome.feedback_message.is_some() {
-                        note_answered_by_hook(call_state.as_deref());
+                        note_answered_by(
+                            call_state.as_deref(),
+                            ContentItemMetadata::command_hook(),
+                        );
                     }
                     if outcome.should_block {
                         let message = outcome.feedback_message.unwrap_or_else(|| {
@@ -1202,9 +1207,9 @@ impl ToolRegistry {
     }
 }
 
-fn note_answered_by_hook(call_state: Option<&ToolCallState>) {
+pub(super) fn note_answered_by(call_state: Option<&ToolCallState>, source: ContentItemMetadata) {
     if let Some(state) = call_state {
-        let _ = state.answered_by_hook.set(());
+        let _ = state.answered_by.set(source);
     }
 }
 

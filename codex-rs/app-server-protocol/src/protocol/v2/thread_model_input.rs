@@ -59,6 +59,9 @@ pub struct ThreadModelInputPart {
     pub kind: Option<String>,
     /// Whether a command hook wrote it.
     pub from_hook: bool,
+    /// Whether the harness supplied it. In a message that can be what it passes on (a goal). Of a tool's output: the
+    /// harness turned the call away before any tool ran, and these are its own words.
+    pub from_harness: bool,
     /// Characters of its text in UTF-16. Null for a picture, a sound or encrypted content.
     #[ts(type = "number | null")]
     pub length: Option<u64>,

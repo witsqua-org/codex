@@ -1182,6 +1182,25 @@ impl TestCodex {
         }
     }
 
+    /// WitLex (D361): who the session file says wrote a call's output; null where it says nothing.
+    pub async fn recorded_output_source(&self, call_id: &str) -> Result<serde_json::Value> {
+        self.codex.flush_rollout().await?;
+        let rollout = std::fs::read_to_string(self.codex.rollout_path().expect("rollout path"))?;
+        let output = rollout
+            .lines()
+            .map(serde_json::from_str::<serde_json::Value>)
+            .collect::<std::result::Result<Vec<_>, _>>()?
+            .into_iter()
+            .map(|line| line["payload"].clone())
+            .find(|item| item["type"] == "function_call_output" && item["call_id"] == call_id)
+            .context("the call's output in the rollout")?;
+        Ok(
+            output["internal_chat_message_metadata_passthrough"]["content_item_metadata"][0]
+                ["provenance"]
+                .clone(),
+        )
+    }
+
     pub fn cwd_path(&self) -> &Path {
         self.cwd.path()
     }

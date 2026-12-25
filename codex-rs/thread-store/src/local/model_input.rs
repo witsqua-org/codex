@@ -351,5 +351,6 @@ fn label(parts: &mut [ThreadModelInputPart], metadata: &InternalChatMessageMetad
         .zip(metadata.content_item_metadata.iter().flatten())
     {
         part.from_hook = source.provenance == ContentItemProvenance::Harness { hook: true };
+        part.from_harness = source.provenance == ContentItemProvenance::Harness { hook: false };
     }
 }

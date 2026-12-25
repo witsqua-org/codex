@@ -154,6 +154,14 @@ async fn lists_what_was_recorded_for_the_model_in_order() {
                 ],
                 "internal_chat_message_metadata_passthrough": {"turn_id": "turn-1"},
             })),
+            // A call that the engine turned away.
+            item(json!({
+                "type": "function_call_output", "call_id": "call-3", "output": "unsupported call: x",
+                "internal_chat_message_metadata_passthrough": {
+                    "turn_id": "turn-1",
+                    "content_item_metadata": [{"provenance": {"type": "harness", "hook": false}}],
+                },
+            })),
             json!({"type": "world_state", "payload": {"full": true, "state": {}}}),
             completed("turn-1"),
         ],
@@ -167,10 +175,11 @@ async fn lists_what_was_recorded_for_the_model_in_order() {
             json!({"type": "message", "role": "assistant", "parts": [{"length": 8}]}),
             json!({"type": "message", "role": "developer", "turnId": "turn-1", "parts": [
                 {"kind": "hooks.additional_context", "fromHook": true, "length": 6},
-                {"kind": "additional_content.goal_objective", "length": 5, "text": "目标 😀"},
+                {"kind": "additional_content.goal_objective", "fromHarness": true, "length": 5, "text": "目标 😀"},
             ]}),
             json!({"type": "function_call_output", "turnId": "turn-1", "callId": "call-1", "tool": "mcp__files/read", "parts": [{"length": 5}]}),
             json!({"type": "custom_tool_call_output", "turnId": "turn-1", "callId": "call-2", "tool": "exec", "parts": [{"length": 3}, {}]}),
+            json!({"type": "function_call_output", "turnId": "turn-1", "callId": "call-3", "parts": [{"fromHarness": true, "length": 19}]}),
         ]
     );
     assert_eq!(response["continued"], json!(false));

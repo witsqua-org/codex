@@ -1227,6 +1227,11 @@ async fn with_additional_permissions_denied_approval_blocks_execution() -> Resul
         Some(0),
         "denied command should not succeed"
     );
+    // WitLex (D361): the answer can hold the person's own words, so it is not marked as the engine's.
+    assert_eq!(
+        test.recorded_output_source(call_id).await?,
+        serde_json::Value::Null
+    );
     assert!(
         result.stdout.contains("rejected by user"),
         "unexpected denial output: {}",

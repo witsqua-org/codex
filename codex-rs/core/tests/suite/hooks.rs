@@ -1131,20 +1131,8 @@ print(json.dumps({{
 
 /// WitLex (D361): whether the call's recorded output is marked as a hook's words.
 async fn output_recorded_from_hook(test: &TestCodex, call_id: &str) -> Result<bool> {
-    test.codex.flush_rollout().await?;
-    let rollout = fs::read_to_string(test.codex.rollout_path().expect("rollout path"))?;
-    let output = rollout
-        .lines()
-        .map(serde_json::from_str::<Value>)
-        .collect::<Result<Vec<_>, _>>()?
-        .into_iter()
-        .map(|line| line["payload"].clone())
-        .find(|item| item["type"] == "function_call_output" && item["call_id"] == call_id)
-        .context("the call's output in the rollout")?;
-    Ok(
-        output["internal_chat_message_metadata_passthrough"]["content_item_metadata"]
-            == serde_json::json!([{"provenance": {"type": "harness", "hook": true}}]),
-    )
+    Ok(test.recorded_output_source(call_id).await?
+        == serde_json::json!({"type": "harness", "hook": true}))
 }
 
 fn rollout_hook_prompt_texts(text: &str) -> Result<Vec<String>> {

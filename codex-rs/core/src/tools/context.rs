@@ -10,6 +10,7 @@ use codex_code_mode::CodeModeToolResult;
 use codex_extension_api::ToolCallOutcome;
 use codex_protocol::ResponseItemId;
 use codex_protocol::mcp::CallToolResult;
+use codex_protocol::models::ContentItemMetadata;
 use codex_protocol::models::FunctionCallOutputBody;
 use codex_protocol::models::FunctionCallOutputContentItem;
 use codex_protocol::models::FunctionCallOutputPayload;
@@ -53,8 +54,10 @@ pub(crate) struct ToolCallState {
     pub(crate) terminal_outcome: OnceLock<ToolCallOutcome>,
     pub(crate) handler_started_at: OnceLock<Instant>,
     pub(crate) delivered_assistant_message: OnceLock<String>,
-    /// WitLex (D361): a hook's words stand in the place of the tool's result.
-    pub(crate) answered_by_hook: OnceLock<()>,
+    /// WitLex (D361): who wrote what stands in the place of the tool's result: a hook, or the engine, which turned the
+    /// call away before any tool ran. Unset for all that a handler returns, its errors too: their words can be a
+    /// server's, a person's or a reviewer's.
+    pub(crate) answered_by: OnceLock<ContentItemMetadata>,
     pub(crate) invocation: crate::agent::host::InvocationReservation,
 }
 

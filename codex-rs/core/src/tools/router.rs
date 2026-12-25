@@ -26,6 +26,7 @@ use crate::tools::spec_plan::is_native_agent_tool;
 use codex_otel::SessionTelemetry;
 use codex_otel::TOOL_REGISTRATIONS_METRIC;
 use codex_otel::TOOL_REGISTRATIONS_METRIC_BUCKETS;
+use codex_protocol::models::ContentItemMetadata;
 use codex_protocol::models::ResponseItem;
 use codex_protocol::models::SearchToolCallParams;
 #[cfg(test)]
@@ -549,7 +550,14 @@ impl ToolRouter {
 
         // WitLex fork (D296): the tool never runs on arguments that do not fit its schema.
         let result = match argument_mismatch {
-            Some(message) => Err(FunctionCallError::RespondToModel(message)),
+            Some(message) => {
+                // D361: the engine's sentence, and the definition that `tool_search` gives.
+                crate::tools::registry::note_answered_by(
+                    call_state.as_deref(),
+                    ContentItemMetadata::harness(),
+                );
+                Err(FunctionCallError::RespondToModel(message))
+            }
             None => {
                 self.registry
                     .dispatch_any_with_state(invocation, call_state)

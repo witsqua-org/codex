@@ -2801,6 +2801,11 @@ async fn guardian_denial_rejects_tool_call_with_rationale(
     assert!(guardian_request.body_contains_text(&command));
     assert_eq!(guardian_request.body_json()["model"], "gpt-5.6-luna");
 
+    // WitLex (D361): the answer holds the reviewer's reason, so it is not marked as the engine's.
+    assert_eq!(
+        test.recorded_output_source("exec-call-denied").await?,
+        serde_json::Value::Null
+    );
     test.codex.shutdown_and_wait().await?;
     let state_db = codex_state::StateRuntime::init(
         test.config.sqlite.clone(),
