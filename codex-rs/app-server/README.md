@@ -642,6 +642,9 @@ error's `data` contains `modelProviderNotConfigured` for a missing provider or
 to display history when input is blocked. A resume request that explicitly selects a
 different provider cannot change the thread's saved provider.
 
+WitLex (D370): `thread/fork` checks the saved provider in the same way and with the same errors, and the fork goes on
+with it. Upstream takes the default provider there and checks nothing. A fork may still name another configured provider.
+
 ## Managed network requirements
 
 In `requirements.toml`, put shared network constraints directly in `[permissions.network]`,

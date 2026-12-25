@@ -1257,6 +1257,117 @@ async fn thread_fork_inherits_explicit_source_name_from_session_index() -> Resul
     Ok(())
 }
 
+/// WitLex (D370): a fork copies the history, so its saved provider is checked as `thread/resume` checks it, also when the
+/// request names another one; the history stays readable and nothing is sent.
+#[test_case::test_case(None; "no provider named")]
+#[test_case::test_case(Some("mock_provider"); "configured provider named")]
+#[tokio::test]
+async fn thread_fork_refuses_a_saved_provider_that_is_not_configured(
+    named: Option<&str>,
+) -> Result<()> {
+    let server = create_mock_responses_server_repeating_assistant("Done").await;
+    let codex_home = TempDir::new()?;
+    MockResponsesConfig::new(&server.uri()).write(codex_home.path())?;
+    let thread_id = create_fake_rollout(
+        codex_home.path(),
+        "2025-01-05T12-00-00",
+        "2025-01-05T12:00:00Z",
+        "Saved history",
+        Some("old_provider"),
+        /*git_info*/ None,
+    )?;
+    let mut mcp = TestAppServer::builder()
+        .with_codex_home(codex_home.path())
+        .without_auto_env()
+        .build_initialized()
+        .await?;
+
+    for ephemeral in [false, true] {
+        let fork_id = mcp
+            .send_thread_fork_request(ThreadForkParams {
+                thread_id: thread_id.clone(),
+                model_provider: named.map(str::to_owned),
+                ephemeral,
+                ..Default::default()
+            })
+            .await?;
+        let error = timeout(
+            DEFAULT_READ_TIMEOUT,
+            mcp.read_stream_until_error_message(RequestId::Integer(fork_id)),
+        )
+        .await??;
+        assert_eq!(
+            error.error.data,
+            Some(json!({"type": "modelProviderNotConfigured", "modelProvider": "old_provider"}))
+        );
+    }
+
+    let ThreadListResponse { data, .. } = list_threads(&mut mcp).await?;
+    assert!(data.iter().all(|thread| thread.id == thread_id));
+    assert!(
+        server
+            .received_requests()
+            .await
+            .expect("mock server should record received requests")
+            .iter()
+            .all(|request| !request.url.path().ends_with("/responses"))
+    );
+    Ok(())
+}
+
+/// WitLex (D370): a fork goes on with the saved provider, not the active one; it may name another configured one.
+#[test_case::test_case(None, "other_provider"; "no provider named")]
+#[test_case::test_case(Some("mock_provider"), "mock_provider"; "configured provider named")]
+#[tokio::test]
+async fn thread_fork_keeps_the_saved_provider_unless_another_is_named(
+    named: Option<&str>,
+    expected: &str,
+) -> Result<()> {
+    let server = create_mock_responses_server_repeating_assistant("Done").await;
+    let codex_home = TempDir::new()?;
+    MockResponsesConfig::new(&server.uri()).write(codex_home.path())?;
+    let config_path = codex_home.path().join("config.toml");
+    let config = std::fs::read_to_string(&config_path)?;
+    let server_uri = server.uri();
+    std::fs::write(
+        &config_path,
+        format!(
+            "{config}\n[model_providers.other_provider]\nname = 'Other provider'\nbase_url = '{server_uri}/v1'\n"
+        ),
+    )?;
+    let thread_id = create_fake_rollout(
+        codex_home.path(),
+        "2025-01-05T12-00-00",
+        "2025-01-05T12:00:00Z",
+        "Saved history",
+        Some("other_provider"),
+        /*git_info*/ None,
+    )?;
+    let mut mcp = TestAppServer::builder()
+        .with_codex_home(codex_home.path())
+        .without_auto_env()
+        .build_initialized()
+        .await?;
+
+    let fork_id = mcp
+        .send_thread_fork_request(ThreadForkParams {
+            thread_id,
+            model_provider: named.map(str::to_owned),
+            ..Default::default()
+        })
+        .await?;
+    let ThreadForkResponse {
+        thread,
+        model_provider,
+        ..
+    } = timeout(DEFAULT_READ_TIMEOUT, mcp.read_response(fork_id)).await??;
+    assert_eq!(
+        (thread.model_provider.as_str(), model_provider.as_str()),
+        (expected, expected)
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn thread_fork_can_load_source_by_path() -> Result<()> {
     let server = create_mock_responses_server_repeating_assistant("Done").await;

@@ -767,8 +767,45 @@ impl ConfigManager {
         &self,
         saved_provider: Option<&str>,
         request_overrides: Option<HashMap<String, serde_json::Value>>,
+        typesafe_overrides: ConfigOverrides,
+        cwd: Option<PathBuf>,
+    ) -> std::io::Result<Config> {
+        self.load_for_saved_thread(
+            saved_provider,
+            request_overrides,
+            typesafe_overrides,
+            cwd,
+            /*may_change_provider*/ false,
+        )
+        .await
+    }
+
+    /// WitLex (D370): a fork copies the saved history, so its provider is validated as on resume and is the default.
+    /// Unlike a resumed thread, the copy may name another configured provider.
+    pub(crate) async fn load_for_fork(
+        &self,
+        saved_provider: Option<&str>,
+        request_overrides: Option<HashMap<String, serde_json::Value>>,
+        typesafe_overrides: ConfigOverrides,
+        cwd: Option<PathBuf>,
+    ) -> std::io::Result<Config> {
+        self.load_for_saved_thread(
+            saved_provider,
+            request_overrides,
+            typesafe_overrides,
+            cwd,
+            /*may_change_provider*/ true,
+        )
+        .await
+    }
+
+    async fn load_for_saved_thread(
+        &self,
+        saved_provider: Option<&str>,
+        request_overrides: Option<HashMap<String, serde_json::Value>>,
         mut typesafe_overrides: ConfigOverrides,
         cwd: Option<PathBuf>,
+        may_change_provider: bool,
     ) -> std::io::Result<Config> {
         let requested_provider = typesafe_overrides.model_provider.clone().or_else(|| {
             request_overrides
@@ -777,7 +814,9 @@ impl ConfigManager {
                 .and_then(serde_json::Value::as_str)
                 .map(str::to_owned)
         });
-        if let Some(saved) = saved_provider {
+        if let Some(saved) = saved_provider
+            && !(may_change_provider && requested_provider.is_some())
+        {
             typesafe_overrides.model_provider = Some(saved.to_owned());
         }
         self.load_with_validation(
@@ -800,6 +839,7 @@ impl ConfigManager {
                 }
                 if let Some(saved) = saved_provider
                     && saved != requested_provider
+                    && !may_change_provider
                 {
                     return Err(std::io::Error::new(
                         std::io::ErrorKind::InvalidInput,

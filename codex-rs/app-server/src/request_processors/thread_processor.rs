@@ -5982,9 +5982,23 @@ impl ThreadRequestProcessor {
             *options
         } else {
             // Derive a Config using the same logic as new conversation, honoring overrides if provided.
+            // WitLex (D370): with the saved provider validated as on resume, and as the default.
+            let saved_provider = Some(source_thread.model_provider.as_str())
+                .filter(|provider| !provider.is_empty())
+                .or_else(|| {
+                    source_history_items.iter().find_map(|item| match item {
+                        RolloutItem::SessionMeta(meta) => meta.meta.model_provider.as_deref(),
+                        _ => None,
+                    })
+                });
             let config = self
                 .config_manager
-                .load_for_cwd(request_overrides, typesafe_overrides, history_cwd)
+                .load_for_fork(
+                    saved_provider,
+                    request_overrides,
+                    typesafe_overrides,
+                    history_cwd,
+                )
                 .await
                 .map_err(|err| config_load_error(&err))?;
             StartThreadOptions {
